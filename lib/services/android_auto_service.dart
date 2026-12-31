@@ -8,6 +8,7 @@ import 'package:flutter/foundation.dart';
 import 'package:home_widget/home_widget.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'api_service.dart';
+import 'client_certificate.dart';
 import 'home_widget_service.dart';
 import 'server_backend.dart';
 import 'audio_player_service.dart';
@@ -338,11 +339,20 @@ class AndroidAutoService {
 
   Future<ApiService?> getApi() async {
     final prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
     final url = prefs.getString('server_url');
     final token = prefs.getString('token');
     final refreshToken = prefs.getString('refresh_token');
     final username = prefs.getString('username');
     if (url == null || token == null) return null;
+    final backend = ServerBackend.loadActive(prefs);
+    final snapshot = username == null ? null : UserAccountService().persistedSessionAccount(
+      prefs,
+      serverUrl: url,
+      username: username,
+      token: token,
+      refreshToken: refreshToken,
+    );
     Map<String, String> customHeaders = const {};
     final headersJson = prefs.getString('custom_headers');
     if (headersJson != null && headersJson.isNotEmpty) {
@@ -350,12 +360,19 @@ class AndroidAutoService {
         customHeaders = Map<String, String>.from(jsonDecode(headersJson) as Map);
       } catch (_) {}
     }
+    final certificate = ClientCertificate.forAccount(url, username);
+    final protected = !backend.isBookOrbit && (await certificate?.isConfigured() ?? false);
+    if (protected) {
+      if (snapshot == null || snapshot.backend != backend) return null;
+      customHeaders = snapshot.customHeaders;
+    }
     return ApiService.forSession(
-      backend: ServerBackend.loadActive(prefs),
+      backend: backend,
       baseUrl: url,
+      accountUsername: snapshot?.backend == backend ? username : null,
       token: token,
       refreshToken: refreshToken,
-      isLegacyToken: refreshToken == null,
+      isLegacyToken: protected ? snapshot!.isLegacyToken : refreshToken == null,
       customHeaders: customHeaders,
       loadPersistedTokens: () =>
           UserAccountService().loadPersistedTokens(url, username),

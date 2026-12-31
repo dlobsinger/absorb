@@ -8938,5 +8938,30 @@
   "widgetColorsLabel": "Colors",
   "widgetColorsBlack": "Black",
   "widgetColorsSystem": "System colors",
-  "widgetColorsNote": "For the Now playing, Adjustable cover and Stats widgets. The Player card widget follows your player card, and Continue uses the book's cover."
+  "widgetColorsNote": "For the Now playing, Adjustable cover and Stats widgets. The Player card widget follows your player card, and Continue uses the book's cover.",
+  "androidClientCertificate": "Android client certificate",
+  "chooseAndroidClientCertificate": "Choose Android client certificate",
+  "changeClientCertificate": "Change certificate",
+  "clientCertificateSettingsDescription": "Choose or remove the certificate for this account",
+  "clientCertificateConfiguredFor": "This account uses a client certificate for {origin}.",
+  "@clientCertificateConfiguredFor": {
+    "placeholders": {
+      "origin": {
+        "type": "String"
+      }
+    }
+  },
+  "chooseClientCertificateFor": "Choose a certificate installed in Android for {origin}.",
+  "@chooseClientCertificateFor": {
+    "placeholders": {
+      "origin": {
+        "type": "String"
+      }
+    }
+  },
+  "clientCertificateRemoved": "Client certificate removed",
+  "clientCertificateSaved": "Client certificate saved",
+  "clientCertificateUpdateFailed": "Could not update the Android client certificate.",
+  "clientCertificateOpenFailed": "Could not open this Android client certificate. Check that the certificate is installed and available to Absorb.",
+  "clientCertificateSaveFailed": "Could not save the Android client certificate for this account."
 }

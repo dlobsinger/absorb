@@ -4,6 +4,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../utils/server_url.dart';
 import 'api_service.dart';
 import 'auth_tokens.dart';
+import 'client_certificate.dart';
 import 'server_backend.dart';
 
 /// Represents a saved user account (server + credentials).
@@ -165,6 +166,33 @@ class UserAccountService {
     await _persistActiveKey();
   }
 
+  /// Finds one complete persisted account matching the session values. A caller
+  /// must wait for activation to finish if the per-field session keys and the
+  /// saved account disagree.
+  SavedAccount? persistedSessionAccount(
+    SharedPreferences prefs, {
+    required String serverUrl,
+    required String username,
+    required String token,
+    required String? refreshToken,
+  }) {
+    final stored = prefs.getString(_accountsKey);
+    if (stored == null) return null;
+    try {
+      for (final json in jsonDecode(stored) as List<dynamic>) {
+        final account = SavedAccount.fromJson(json as Map<String, dynamic>);
+        if (normalizeServerUrl(account.serverUrl) == normalizeServerUrl(serverUrl) &&
+            account.username == username &&
+            account.token == token &&
+            account.refreshToken == refreshToken &&
+            account.scopeKey == prefs.getString(_activeKey)) {
+          return account;
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
+
   /// Save or update an account after login. Sets it as active.
   Future<void> saveAccount(SavedAccount account) async {
     // Nothing in here may stop the account being saved: a sign-in that got
@@ -200,6 +228,10 @@ class UserAccountService {
   /// Remove a saved account. Does NOT delete its scoped data (in case the
   /// user wants to re-add later). Returns true if found and removed.
   Future<bool> removeAccount(String serverUrl, String username) async {
+    if (!_accounts.any((a) => a.serverUrl == serverUrl && a.username == username)) {
+      return false;
+    }
+    await ClientCertificate.forAccount(serverUrl, username)?.remove();
     final before = _accounts.length;
     _accounts.removeWhere(
         (a) => a.serverUrl == serverUrl && a.username == username);
@@ -380,24 +412,35 @@ class UserAccountService {
         (a) => a.serverUrl == oldServerUrl && a.username == username);
     if (idx < 0) return false;
 
-    final old = _accounts[idx];
-    final updated = SavedAccount(
-      serverUrl: newServerUrl,
-      username: old.username,
-      token: old.token,
-      refreshToken: old.refreshToken,
-      userId: old.userId,
-      isLegacyToken: old.isLegacyToken,
-      customHeaders: customHeaders,
-      backend: old.backend,
-    );
+    if (oldServerUrl != newServerUrl && _accounts.any(
+      (account) => account.serverUrl == newServerUrl && account.username == username,
+    )) {
+      return false;
+    }
+    SavedAccount withConnection(SavedAccount account) => SavedAccount(
+          serverUrl: newServerUrl,
+          username: account.username,
+          token: account.token,
+          refreshToken: account.refreshToken,
+          userId: account.userId,
+          isLegacyToken: account.isLegacyToken,
+          customHeaders: customHeaders,
+          backend: account.backend,
+        );
 
+    final old = _accounts[idx];
     final oldScope = old.scopeKey;
-    final newScope = updated.scopeKey;
+    final newScope = withConnection(old).scopeKey;
+    if (oldServerUrl != newServerUrl) {
+      await ClientCertificate.forAccount(oldServerUrl, username)?.remove();
+    }
     await _migrateScopedData(oldScope, newScope);
     if (oldScope != newScope) await onScopeMoved?.call(oldScope, newScope);
 
-    _accounts[idx] = updated;
+    final currentIndex = _accounts.indexOf(old);
+    if (currentIndex < 0) return false;
+    // Preserve a token rotation that completed while scoped data was moving.
+    _accounts[currentIndex] = withConnection(_accounts[currentIndex]);
     // If this was the active account, re-point the active scope so scoped
     // reads/writes land on the migrated data.
     if (_activeScopeKey == oldScope) {

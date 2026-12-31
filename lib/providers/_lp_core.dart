@@ -400,6 +400,7 @@ mixin _CoreMixin on ChangeNotifier, _StateMixin {
       final reachable = await ApiService.pingServer(
         serverUrl,
         customHeaders: auth.customHeaders,
+        clientCertificate: auth.clientCertificateFor(serverUrl),
       ).timeout(const Duration(seconds: 5), onTimeout: () => false);
       if (reachable) {
         debugPrint('[Library] tryReconnect: remote server reachable');
@@ -1355,12 +1356,14 @@ mixin _CoreMixin on ChangeNotifier, _StateMixin {
     if (auth == null) return null;
     final activeUrl = auth.activeServerUrl ?? auth.serverUrl ?? '';
     if (activeUrl.isEmpty) return null;
-    final reachable = await ApiService.pingServer(activeUrl, customHeaders: auth.customHeaders)
+    final reachable = await ApiService.pingServer(activeUrl, customHeaders: auth.customHeaders,
+        clientCertificate: auth.clientCertificateFor(activeUrl))
         .timeout(timeout, onTimeout: () => false);
     if (reachable) return activeUrl;
     final remoteUrl = auth.serverUrl ?? '';
     if (remoteUrl.isEmpty || remoteUrl == activeUrl) return null;
-    final remoteReachable = await ApiService.pingServer(remoteUrl, customHeaders: auth.customHeaders)
+    final remoteReachable = await ApiService.pingServer(remoteUrl, customHeaders: auth.customHeaders,
+        clientCertificate: auth.clientCertificateFor(remoteUrl))
         .timeout(timeout, onTimeout: () => false);
     if (!remoteReachable) return null;
     debugPrint('[Library] Local server unreachable but remote responds - switching to remote');
@@ -1395,7 +1398,8 @@ mixin _CoreMixin on ChangeNotifier, _StateMixin {
       }
       final reachable = await ApiService.pingServer(
         serverUrl,
-        customHeaders: _auth?.customHeaders ?? {},
+        customHeaders: auth?.customHeaders ?? {},
+        clientCertificate: auth?.clientCertificateFor(serverUrl),
       );
       if (reachable) {
         debugPrint('[Library] Server ping succeeded — going online');

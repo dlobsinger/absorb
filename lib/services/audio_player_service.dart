@@ -10,6 +10,7 @@ import 'package:just_audio_media_kit/just_audio_media_kit.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'api_service.dart';
+import 'client_certificate_audio_source.dart';
 import 'download_service.dart';
 import 'narrated_books.dart';
 import 'narration_stream.dart';
@@ -2218,6 +2219,8 @@ class AudioPlayerService extends ChangeNotifier {
       if (localPaths != null && localPaths.isNotEmpty) {
         nextTrackSources = localPaths.map((p) => localAudioSource(p)).toList();
       } else if (audioTracks != null && audioTracks.isNotEmpty) {
+        // Protected tracks are opened from the account's actual play session.
+        if (await _api?.usesClientCertificate ?? false) return;
         nextTrackSources = audioTracks
             .map(
               (t) =>
@@ -4113,6 +4116,7 @@ class AudioPlayerService extends ChangeNotifier {
 
     _beginAdvanceBuffering();
 
+    _revokeClientCertificateSources();
     final playbackGeneration = ++_playbackGeneration;
 
     // Stop old audio immediately so it doesn't keep playing while the new
@@ -5160,6 +5164,57 @@ class AudioPlayerService extends ChangeNotifier {
     }
   }
 
+  final _clientCertificateSources = <ClientCertificateAudioSource>{};
+
+  void _revokeClientCertificateSources() {
+    for (final source in _clientCertificateSources) {
+      source.revoke();
+    }
+    _clientCertificateSources.clear();
+  }
+
+  Future<AudioSource> _remoteTrackSource(
+    ApiService api,
+    String url,
+    int generation, {
+    int? playMethod,
+    bool bypassStreamCache = false,
+  }) async {
+    final uri = Uri.parse(url);
+    final options = mp3ExtractorOptions();
+    final headers = api.playbackSessionHeaders;
+    final certificate = api.clientCertificate;
+    if (certificate != null && await certificate.isConfigured()) {
+      if (!certificate.matches(uri)) {
+        throw StateError('The audio URL is outside the client certificate origin.');
+      }
+      if ((playMethod != null && playMethod != 0) ||
+          uri.path.toLowerCase().endsWith('.m3u8')) {
+        throw StateError('Client certificates require direct playback.');
+      }
+      if (_startSuperseded(generation)) {
+        throw StateError('This audio source is no longer active.');
+      }
+      final source = ClientCertificateAudioSource(
+        certificate,
+        uri,
+        headers: headers,
+        options: options,
+        isCurrent: () => !_startSuperseded(generation),
+      );
+      _clientCertificateSources.add(source);
+      return source;
+    }
+    return AudioSource.uri(
+      uri,
+      headers: {
+        ...headers,
+        if (bypassStreamCache) _bypassStreamCacheHeader: 'bypass',
+      },
+      options: options,
+    );
+  }
+
   /// Play from cached session metadata. Starts playback instantly without
   /// waiting for a server round-trip. Fires _refreshServerSession() in the
   /// background to get a fresh session ID and cross-client progress check.
@@ -5224,7 +5279,6 @@ class AudioPlayerService extends ChangeNotifier {
 
     try {
       _currentTrackIndex = 0;
-      final audioHeaders = api.playbackSessionHeaders;
       _buildTrackOffsets(audioTracks);
       _captureStreamUrls(audioTracks, api);
       AudioSource source;
@@ -5234,11 +5288,8 @@ class AudioPlayerService extends ChangeNotifier {
         final contentUrl = track['contentUrl'] as String? ?? '';
         final fullUrl = api.buildTrackUrl(contentUrl);
         trackSources.add(
-          AudioSource.uri(
-            Uri.parse(fullUrl),
-            headers: audioHeaders,
-            options: mp3ExtractorOptions(),
-          ),
+          await _remoteTrackSource(api, fullUrl, playbackGeneration,
+              playMethod: (cached['playMethod'] as num?)?.toInt()),
         );
       }
       source = ConcatenatingAudioSource(children: trackSources);
@@ -5476,10 +5527,19 @@ class AudioPlayerService extends ChangeNotifier {
     debugPrint('[Player] Streaming from server: $title');
     _isOfflineMode = false;
     _localSessionMode = false;
-    // Still this start's episode: nothing has awaited since the check above.
-    // Reading the shared field later asked the server for whatever a newer
-    // start had set, which is how one episode got two sessions.
     final episodeId = _currentEpisodeId;
+    if (forceTranscode) {
+      final protected = await api.usesClientCertificate;
+      if (_startSuperseded(gen)) {
+        return _abandonStart(api, preFetchedSession?['id'] as String?, 'before transcoding');
+      }
+      if (protected) {
+        final sessionId = preFetchedSession?['id'] as String?;
+        if (sessionId != null) unawaited(api.closePlaybackSession(sessionId));
+        _clearState();
+        return 'Client certificates require direct playback.';
+      }
+    }
 
     // Use episode endpoint if this is a podcast episode
     final sessionData = preFetchedSession ??
@@ -5501,6 +5561,11 @@ class AudioPlayerService extends ChangeNotifier {
       debugPrint('[Player] Failed to start playback session');
       _clearState();
       return 'Could not connect to server';
+    }
+
+    final usesClientCertificate = await api.usesClientCertificate;
+    if (_startSuperseded(gen)) {
+      return _abandonStart(api, ownSessionId, 'before configuring the stream');
     }
 
     _playbackSessionId = ownSessionId;
@@ -5531,7 +5596,8 @@ class AudioPlayerService extends ChangeNotifier {
     // on other Android devices where the software codec often fails or outputs silence.
     if (!forceTranscode &&
         AppPlatform.isAndroid &&
-        !ApiService.deviceManufacturer.toLowerCase().contains('samsung')) {
+        !ApiService.deviceManufacturer.toLowerCase().contains('samsung') &&
+        !usesClientCertificate) {
       final needsTranscode = audioTracks.any((t) {
         final mime = ((t as Map<String, dynamic>)['mimeType'] as String? ?? '')
             .toLowerCase();
@@ -5691,10 +5757,6 @@ class AudioPlayerService extends ChangeNotifier {
         return _abandonStart(api, ownSessionId, 'before building the source');
       }
       _currentTrackIndex = 0;
-      final audioHeaders = {
-        ...api.playbackSessionHeaders,
-        if (bypassStreamCache) _bypassStreamCacheHeader: 'bypass',
-      };
 
       // Build audio source - one source per track file
       _buildTrackOffsets(audioTracks);
@@ -5715,11 +5777,8 @@ class AudioPlayerService extends ChangeNotifier {
           playMethod: sessionPlayMethod,
         );
         trackSources.add(
-          AudioSource.uri(
-            Uri.parse(fullUrl),
-            headers: audioHeaders,
-            options: mp3ExtractorOptions(),
-          ),
+          await _remoteTrackSource(api, fullUrl, gen,
+              playMethod: sessionPlayMethod, bypassStreamCache: bypassStreamCache),
         );
       }
       final source = ConcatenatingAudioSource(children: trackSources);
@@ -5864,7 +5923,9 @@ class AudioPlayerService extends ChangeNotifier {
       // Retry source and codec failures through ABS once. A distinct flag from
       // forceStartTime keeps bookmark/chapter seeks eligible for recovery while
       // still preventing a transcode loop.
-      if (!forceTranscode && PlaybackErrorPolicy.shouldRetryWithTranscode(e)) {
+      if (!forceTranscode &&
+          PlaybackErrorPolicy.shouldRetryWithTranscode(e) &&
+          !usesClientCertificate) {
         debugPrint(
           '[Player] Source or codec error detected - retrying with server transcoding',
         );
@@ -5981,7 +6042,9 @@ class AudioPlayerService extends ChangeNotifier {
     _transcodeRetryInFlight = true;
     try {
       final api = _api;
-      if (api == null || _currentItemId == null) return;
+      final generation = _playbackGeneration;
+      if (api == null || await api.usesClientCertificate ||
+          _currentItemId == null || _startSuperseded(generation)) return;
       // Android takes the decoder away from a paused app when the headphones
       // connect or disconnect, which surfaces as a renderer error with
       // nothing playing. Starting a new stream here would play a book
@@ -6767,6 +6830,7 @@ class AudioPlayerService extends ChangeNotifier {
   }
 
   void _clearState() {
+    _revokeClientCertificateSources();
     _pausedAtS = null;
     _currentItemId = null;
     _currentEpisodeId = null;
@@ -6877,7 +6941,7 @@ class AudioPlayerService extends ChangeNotifier {
       final target = (seekToSeconds ?? position.inMilliseconds / 1000.0)
           .clamp(0.0, double.infinity)
           .toDouble();
-      final audioHeaders = api.playbackSessionHeaders;
+      final generation = _playbackGeneration;
       final trackSources = <AudioSource>[];
       var tokenless = true;
       for (final t in tracks) {
@@ -6891,13 +6955,11 @@ class AudioPlayerService extends ChangeNotifier {
         );
         if (fullUrl.contains('token=')) tokenless = false;
         trackSources.add(
-          AudioSource.uri(
-            Uri.parse(fullUrl),
-            headers: audioHeaders,
-            options: mp3ExtractorOptions(),
-          ),
+          await _remoteTrackSource(api, fullUrl, generation,
+              playMethod: playMethod),
         );
       }
+      if (_startSuperseded(generation)) return false;
       if (!tokenless) {
         // Old server or transcode session - the swap would just re-bake a
         // token, which is what the current source already has.
@@ -9315,6 +9377,8 @@ class AudioPlayerService extends ChangeNotifier {
   }
 
   Future<void> stop({bool keepSleepTimer = false}) async {
+    ++_playbackGeneration;
+    _revokeClientCertificateSources();
     clearShownPaused();
     _pauseStopTimer?.cancel();
     _pauseStopTimer = null;
@@ -9392,6 +9456,8 @@ class AudioPlayerService extends ChangeNotifier {
 
   /// Stop playback without saving progress — used by reset progress.
   Future<void> stopWithoutSaving() async {
+    ++_playbackGeneration;
+    _revokeClientCertificateSources();
     clearShownPaused();
     _endAdvanceBuffering();
     // Close server session without syncing position

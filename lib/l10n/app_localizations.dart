@@ -29902,6 +29902,72 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'For the Now playing, Adjustable cover and Stats widgets. The Player card widget follows your player card, and Continue uses the book\'s cover.'**
   String get widgetColorsNote;
+
+  /// No description provided for @androidClientCertificate.
+  ///
+  /// In en, this message translates to:
+  /// **'Android client certificate'**
+  String get androidClientCertificate;
+
+  /// No description provided for @chooseAndroidClientCertificate.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose Android client certificate'**
+  String get chooseAndroidClientCertificate;
+
+  /// No description provided for @changeClientCertificate.
+  ///
+  /// In en, this message translates to:
+  /// **'Change certificate'**
+  String get changeClientCertificate;
+
+  /// No description provided for @clientCertificateSettingsDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose or remove the certificate for this account'**
+  String get clientCertificateSettingsDescription;
+
+  /// No description provided for @clientCertificateConfiguredFor.
+  ///
+  /// In en, this message translates to:
+  /// **'This account uses a client certificate for {origin}.'**
+  String clientCertificateConfiguredFor(String origin);
+
+  /// No description provided for @chooseClientCertificateFor.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose a certificate installed in Android for {origin}.'**
+  String chooseClientCertificateFor(String origin);
+
+  /// No description provided for @clientCertificateRemoved.
+  ///
+  /// In en, this message translates to:
+  /// **'Client certificate removed'**
+  String get clientCertificateRemoved;
+
+  /// No description provided for @clientCertificateSaved.
+  ///
+  /// In en, this message translates to:
+  /// **'Client certificate saved'**
+  String get clientCertificateSaved;
+
+  /// No description provided for @clientCertificateUpdateFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not update the Android client certificate.'**
+  String get clientCertificateUpdateFailed;
+
+  /// No description provided for @clientCertificateOpenFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not open this Android client certificate. Check that the certificate is installed and available to Absorb.'**
+  String get clientCertificateOpenFailed;
+
+  /// No description provided for @clientCertificateSaveFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not save the Android client certificate for this account.'**
+  String get clientCertificateSaveFailed;
 }
 
 class _AppLocalizationsDelegate

@@ -18052,4 +18052,46 @@ class AppLocalizationsPl extends AppLocalizations {
   @override
   String get widgetColorsNote =>
       'For the Now playing, Adjustable cover and Stats widgets. The Player card widget follows your player card, and Continue uses the book\'s cover.';
+
+  @override
+  String get androidClientCertificate => 'Android client certificate';
+
+  @override
+  String get chooseAndroidClientCertificate =>
+      'Choose Android client certificate';
+
+  @override
+  String get changeClientCertificate => 'Change certificate';
+
+  @override
+  String get clientCertificateSettingsDescription =>
+      'Choose or remove the certificate for this account';
+
+  @override
+  String clientCertificateConfiguredFor(String origin) {
+    return 'This account uses a client certificate for $origin.';
+  }
+
+  @override
+  String chooseClientCertificateFor(String origin) {
+    return 'Choose a certificate installed in Android for $origin.';
+  }
+
+  @override
+  String get clientCertificateRemoved => 'Client certificate removed';
+
+  @override
+  String get clientCertificateSaved => 'Client certificate saved';
+
+  @override
+  String get clientCertificateUpdateFailed =>
+      'Could not update the Android client certificate.';
+
+  @override
+  String get clientCertificateOpenFailed =>
+      'Could not open this Android client certificate. Check that the certificate is installed and available to Absorb.';
+
+  @override
+  String get clientCertificateSaveFailed =>
+      'Could not save the Android client certificate for this account.';
 }

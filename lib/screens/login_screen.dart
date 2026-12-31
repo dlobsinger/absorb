@@ -10,6 +10,7 @@ import 'package:package_info_plus/package_info_plus.dart';
 import 'package:provider/provider.dart';
 import '../providers/auth_provider.dart';
 import '../services/api_service.dart';
+import '../services/client_certificate.dart';
 import '../services/bookorbit_api_keys.dart';
 import '../services/backup_service.dart';
 import '../services/oidc_service.dart';
@@ -81,6 +82,13 @@ class _LoginScreenState extends State<LoginScreen>
   // Custom headers (advanced)
   bool _showAdvanced = false;
   bool _trustAllCerts = false;
+  ClientCertificate? _certificateSelection;
+  ClientCertificate? _prefilledCertificate;
+  String? _certificateServer;
+  String? _prefilledUsername;
+  String? _prefilledServer;
+  bool _choosingCertificate = false;
+  bool _certificateConfigured = false;
   final List<(TextEditingController, TextEditingController)> _headerControllers = [];
 
   // App version
@@ -124,6 +132,7 @@ class _LoginScreenState extends State<LoginScreen>
         setState(() => _backendFromServer = false);
       }
       if (account != null) {
+        _prefillCertificate(account.serverUrl, account.username);
         _setInitialHeaders(account.customHeaders);
         setState(() => _backend = account.backend);
         _prefillLogin(account.serverUrl, account.username);
@@ -138,6 +147,7 @@ class _LoginScreenState extends State<LoginScreen>
       final serverUrl = auth.serverUrl;
       if (!auth.isAuthenticated && serverUrl != null && serverUrl.isNotEmpty) {
         setState(() => _backend = auth.backend);
+        _prefillCertificate(serverUrl, auth.username);
         _prefillLogin(serverUrl, auth.username ?? '');
       }
     });
@@ -212,6 +222,7 @@ class _LoginScreenState extends State<LoginScreen>
   @override
   void dispose() {
     _debounce?.cancel();
+    unawaited(_discardCertificate(_certificateSelection));
     _animController.dispose();
     _serverController.dispose();
     _usernameController.dispose();
@@ -233,6 +244,63 @@ class _LoginScreenState extends State<LoginScreen>
     final serverText = _serverController.text.trim();
     final cleanUrl = serverText.replaceAll(RegExp(r'^https?://'), '');
     return '$_protocol$cleanUrl';
+  }
+
+  void _prefillCertificate(String server, String? username) {
+    _prefilledCertificate = ClientCertificate.forAccount(server, username);
+    _prefilledUsername = username;
+    _prefilledServer = normalizeServerUrl(server);
+  }
+
+  ClientCertificate? get _loginCertificate {
+    if (_backend.isBookOrbit) return null;
+    final server = normalizeServerUrl(_resolvedServerUrl);
+    if (_certificateSelection != null && server == _certificateServer) {
+      return _certificateSelection;
+    }
+    return server == _prefilledServer &&
+            _usernameController.text.trim() == _prefilledUsername &&
+            _apiKeyController.text.trim().isEmpty
+        ? _prefilledCertificate
+        : null;
+  }
+
+  Future<void> _discardCertificate(ClientCertificate? certificate) async {
+    try {
+      await certificate?.discard();
+    } catch (_) {}
+  }
+
+  Future<void> _pickClientCertificate() async {
+    final server = normalizeServerUrl(_resolvedServerUrl);
+    setState(() => _choosingCertificate = true);
+    try {
+      final selected = await ClientCertificate.select(server);
+      if (!mounted || server != normalizeServerUrl(_resolvedServerUrl) ||
+          _backend.isBookOrbit) {
+        await _discardCertificate(selected);
+        return;
+      }
+      if (selected == null) return;
+      final previous = _certificateSelection;
+      setState(() {
+        _certificateSelection = selected;
+        _certificateServer = server;
+        _oidcConfig = null;
+        _serverValid = false;
+        _serverChecking = true;
+      });
+      _debounce?.cancel();
+      await _discardCertificate(previous);
+      await _checkServer();
+    } catch (_) {
+      if (mounted) {
+        setState(() => _serverErrorDetail =
+            AppLocalizations.of(context)!.clientCertificateOpenFailed);
+      }
+    } finally {
+      if (mounted) setState(() => _choosingCertificate = false);
+    }
   }
 
   /// BookOrbit only says whether it can send email once someone asks, so the
@@ -260,6 +328,11 @@ class _LoginScreenState extends State<LoginScreen>
 
   void _onServerChanged() {
     final text = _serverController.text.trim();
+    if (normalizeServerUrl(_resolvedServerUrl) != _certificateServer &&
+        _certificateSelection != null) {
+      unawaited(_discardCertificate(_certificateSelection));
+      _certificateSelection = null;
+    }
     if (text.isEmpty) {
       setState(() {
         _serverValid = false;
@@ -267,6 +340,7 @@ class _LoginScreenState extends State<LoginScreen>
         _serverError = null;
         _serverErrorDetail = null;
         _lastValidatedServer = '';
+        _certificateConfigured = false;
       });
       _debounce?.cancel();
       return;
@@ -279,6 +353,7 @@ class _LoginScreenState extends State<LoginScreen>
         _serverValid = false;
         _serverChecking = true;
         _serverError = null;
+        _certificateConfigured = false;
       });
     } else {
       // Same server, just re-checking — keep fields visible
@@ -309,18 +384,24 @@ class _LoginScreenState extends State<LoginScreen>
     try {
       final headers = _collectHeaders();
       final backend = _backend;
+      final certificate = _loginCertificate;
+      final configured = await certificate?.isConfigured() ?? false;
       final result = await ApiService.pingServerDetailed(
         fullUrl,
         customHeaders: headers,
         backend: backend,
+        clientCertificate: certificate,
       );
       final ok = result.ok;
       if (!mounted) return;
-      if (_resolvedServerUrl != fullUrl || _backend != backend) return;
+      if (_resolvedServerUrl != fullUrl || _backend != backend ||
+          _loginCertificate != certificate) return;
 
       setState(() {
         _serverChecking = false;
         _serverValid = ok;
+        _certificateConfigured = configured;
+        if (configured) _oidcConfig = null;
         _serverError = ok ? null : AppLocalizations.of(context)!.loginCouldNotReachServer;
         _serverErrorDetail = ok ? null : result.detail;
         if (ok) {
@@ -331,12 +412,13 @@ class _LoginScreenState extends State<LoginScreen>
         }
       });
 
-      if (ok && !AppPlatform.lacksPhonePlugins) {
+      if (ok && !configured && !AppPlatform.lacksPhonePlugins) {
         final check = backend.isBookOrbit
             ? OidcService.checkBookOrbitOidc(fullUrl, customHeaders: headers)
             : OidcService.checkOidcEnabled(fullUrl, customHeaders: headers);
         check.then((config) {
-          if (mounted && _resolvedServerUrl == fullUrl && _backend == backend) {
+          if (mounted && _resolvedServerUrl == fullUrl && _backend == backend &&
+              _loginCertificate == certificate && !_certificateConfigured) {
             setState(() => _oidcConfig = config);
           }
         });
@@ -418,6 +500,7 @@ class _LoginScreenState extends State<LoginScreen>
             apiKey: apiKey,
             customHeaders: headers,
             backend: _backend,
+            clientCertificate: _loginCertificate,
             l: AppLocalizations.of(context),
           )
         : await auth.login(
@@ -426,6 +509,7 @@ class _LoginScreenState extends State<LoginScreen>
             password: _passwordController.text,
             customHeaders: headers,
             backend: _backend,
+            clientCertificate: _loginCertificate,
             l: AppLocalizations.of(context),
           );
 
@@ -801,6 +885,19 @@ class _LoginScreenState extends State<LoginScreen>
                                       ),
                                     ),
                                   ],
+
+                                  if (ClientCertificate.supported &&
+                                      !_backend.isBookOrbit &&
+                                      ClientCertificate.originFor(_resolvedServerUrl) != null)
+                                    TextButton.icon(
+                                      onPressed: _choosingCertificate || _isConnecting
+                                          ? null
+                                          : _pickClientCertificate,
+                                      icon: const Icon(Icons.badge_outlined),
+                                      label: Text(_certificateConfigured
+                                          ? l.changeClientCertificate
+                                          : l.chooseAndroidClientCertificate),
+                                    ),
 
                                   // Advanced: Custom Headers — must be before server validation
                                   const SizedBox(height: 8),

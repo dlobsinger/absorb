@@ -19,6 +19,7 @@ import '../services/siri_service.dart';
 import '../services/episode_notification_service.dart';
 import '../services/sleep_timer_service.dart';
 import '../services/user_account_service.dart';
+import '../services/client_certificate.dart';
 import '../services/log_service.dart';
 import '../services/scoped_prefs.dart';
 import '../services/socket_service.dart';
@@ -6139,14 +6140,87 @@ class SettingsScreenState extends State<SettingsScreen> {
     ];
   }
 
+  Future<void> _manageClientCertificate(
+    AuthProvider auth,
+    String server,
+    String username,
+  ) async {
+    final account = ClientCertificate.forAccount(server, username);
+    if (account == null) return;
+    final l = AppLocalizations.of(context)!;
+    try {
+      final configured = await account.isConfigured();
+      if (!mounted) return;
+      final choice = await showDialog<String>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text(l.androidClientCertificate),
+          content: Text(configured
+              ? l.clientCertificateConfiguredFor(account.origin)
+              : l.chooseClientCertificateFor(account.origin)),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: Text(AppLocalizations.of(ctx)!.cancel),
+            ),
+            if (configured)
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, 'remove'),
+                child: Text(AppLocalizations.of(ctx)!.remove),
+              ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, 'choose'),
+              child: Text(configured ? l.changeClientCertificate : l.chooseAndroidClientCertificate),
+            ),
+          ],
+        ),
+      );
+      if (choice == null || !mounted) return;
+      if (choice == 'remove') {
+        await _stopAndSyncPlayback();
+        await account.remove();
+      } else {
+        final selected = await ClientCertificate.select(server);
+        if (selected == null) return;
+        try {
+          if (!mounted || auth.serverUrl != server || auth.username != username) return;
+          await _stopAndSyncPlayback();
+          if (!mounted || auth.serverUrl != server || auth.username != username) return;
+          await selected.saveFor(server, username);
+          SocketService().disconnect();
+        } finally {
+          await selected.discard();
+        }
+      }
+      if (mounted) {
+        showOverlayToast(
+          context,
+          choice == 'remove' ? l.clientCertificateRemoved : l.clientCertificateSaved,
+        );
+      }
+    } catch (_) {
+      if (mounted) showOverlayToast(context, l.clientCertificateUpdateFailed);
+    }
+  }
+
   List<Widget> _advancedGroups(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     final l = AppLocalizations.of(context)!;
     final auth = context.watch<AuthProvider>();
+    final server = auth.serverUrl;
+    final username = auth.username;
     return [
       SettingsGroup(
         label: l.settingsGroupConnection,
         children: [
+          if (!auth.isBookOrbit && server != null && username != null &&
+              ClientCertificate.forAccount(server, username) != null)
+            SettingsTile(
+              icon: Icons.badge_outlined,
+              title: l.androidClientCertificate,
+              subtitle: l.clientCertificateSettingsDescription,
+              onTap: () => _manageClientCertificate(auth, server, username),
+            ),
           // The page origin is the server and the browser owns TLS, so
           // neither a LAN switch nor a certificate override applies.
           if (!AppPlatform.isWeb) ...[
@@ -7457,8 +7531,14 @@ class SettingsScreenState extends State<SettingsScreen> {
       ),
     );
     if (confirmed != true || !context.mounted) return;
-    await UserAccountService().removeAccount(account.serverUrl, account.username);
-    if (context.mounted) setState(() {});
+    try {
+      await UserAccountService().removeAccount(account.serverUrl, account.username);
+      if (context.mounted) setState(() {});
+    } catch (_) {
+      if (context.mounted) {
+        showOverlayToast(context, 'Could not remove the saved account.');
+      }
+    }
   }
 
   void _switchAccount(BuildContext context, SavedAccount account) async {

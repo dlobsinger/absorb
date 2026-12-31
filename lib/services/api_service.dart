@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:package_info_plus/package_info_plus.dart';
@@ -29,6 +30,7 @@ import 'reader_font_service.dart';
 import 'scoped_prefs.dart';
 import 'server_notifications.dart';
 import 'server_backend.dart';
+import 'client_certificate.dart';
 import 'socket_service.dart';
 import 'user_account_service.dart';
 import '../models/auth_session.dart';
@@ -331,6 +333,22 @@ class ApiService {
   final bool _isLegacyToken;
   final Map<String, String> customHeaders;
   final http.Client? _httpClient;
+  final ClientCertificate? clientCertificate;
+
+  Future<bool> get usesClientCertificate async =>
+      await clientCertificate?.isConfigured() ?? false;
+
+  static Future<T> _loginRequest<T>(
+    ClientCertificate? certificate,
+    Future<T> Function(http.Client) request,
+  ) async {
+    final client = certificate == null ? http.Client() : ClientCertificateHttp(certificate);
+    try {
+      return await request(client);
+    } finally {
+      client.close();
+    }
+  }
 
   /// Called after a successful token refresh so the auth layer can persist.
   /// Returns whether the pair actually reached storage - a rotation that only
@@ -389,11 +407,13 @@ class ApiService {
     this.onAuthExpired,
     Duration refreshRetryDelay = const Duration(milliseconds: 250),
     http.Client? httpClient,
+    this.clientCertificate,
   })  : _accessToken = token,
         _refreshToken = refreshToken,
         _isLegacyToken = isLegacyToken,
         _refreshRetryDelay = refreshRetryDelay,
-        _httpClient = httpClient {
+        _httpClient = httpClient ??
+            (clientCertificate == null ? null : ClientCertificateHttp(clientCertificate)) {
     _loadCachedServerVersion(baseUrl);
   }
 
@@ -412,6 +432,7 @@ class ApiService {
     VoidCallback? onAuthExpired,
     ServerBackend? backend,
     String? mainServerUrl,
+    String? accountUsername,
   }) {
     if ((backend ?? ServerBackend.active).isBookOrbit) {
       return BookOrbitApiService(
@@ -435,6 +456,10 @@ class ApiService {
       onTokensRefreshed: onTokensRefreshed,
       loadPersistedTokens: loadPersistedTokens,
       onAuthExpired: onAuthExpired,
+      clientCertificate: normalizeServerUrl(baseUrl) ==
+              normalizeServerUrl(mainServerUrl ?? baseUrl)
+          ? ClientCertificate.forAccount(mainServerUrl ?? baseUrl, accountUsername)
+          : null,
     );
   }
 
@@ -1222,6 +1247,7 @@ class ApiService {
     required String password,
     Map<String, String> customHeaders = const {},
     ServerBackend backend = ServerBackend.audiobookshelf,
+    ClientCertificate? clientCertificate,
   }) async {
     if (backend.isBookOrbit) {
       return BookOrbitApiService.signIn(
@@ -1236,7 +1262,7 @@ class ApiService {
         : '$serverUrl/login';
 
     try {
-      final response = await http.post(
+      final response = await _loginRequest(clientCertificate, (client) => client.post(
         Uri.parse(url),
         headers: {
           ...customHeaders,
@@ -1247,7 +1273,7 @@ class ApiService {
         body: jsonEncode({'username': username, 'password': password}),
       // A server that takes the connection and then never answers (a proxy
       // up with the server behind it down) left the sign-in spinning forever.
-      ).timeout(const Duration(seconds: 20));
+      ).timeout(const Duration(seconds: 20)));
 
       if (response.statusCode == 200) {
         return (jsonDecode(response.body) as Map<String, dynamic>, 200);
@@ -1270,15 +1296,16 @@ class ApiService {
     required String apiKey,
     Map<String, String> customHeaders = const {},
     ServerBackend backend = ServerBackend.audiobookshelf,
+    ClientCertificate? clientCertificate,
   }) async {
     final base = serverUrl.endsWith('/') ? serverUrl : '$serverUrl/';
     final url = backend.isBookOrbit ? '${base}api/v1/auth/me' : '${base}api/me';
 
     try {
-      final response = await http.get(
+      final response = await _loginRequest(clientCertificate, (client) => client.get(
         Uri.parse(url),
         headers: {...customHeaders, 'Authorization': 'Bearer $apiKey'},
-      ).timeout(const Duration(seconds: 15));
+      ).timeout(const Duration(seconds: 15)));
 
       if (response.statusCode == 200) {
         final me = jsonDecode(response.body) as Map<String, dynamic>;
@@ -1291,7 +1318,7 @@ class ApiService {
   }
 
   /// Ping the server to check connectivity.
-  static Future<bool> pingServer(String serverUrl, {Map<String, String> customHeaders = const {}, ServerBackend? backend}) async {
+  static Future<bool> pingServer(String serverUrl, {Map<String, String> customHeaders = const {}, ServerBackend? backend, ClientCertificate? clientCertificate}) async {
     if ((backend ?? ServerBackend.active).isBookOrbit) {
       return (await BookOrbitApiService.probe(serverUrl, customHeaders: customHeaders)).ok;
     }
@@ -1299,8 +1326,9 @@ class ApiService {
         ? '${serverUrl}ping'
         : '$serverUrl/ping';
     try {
-      final response = await http.get(Uri.parse(url), headers: customHeaders.isNotEmpty ? customHeaders : null)
-          .timeout(const Duration(seconds: 10));
+      final response = await _loginRequest(clientCertificate, (client) => client
+          .get(Uri.parse(url), headers: customHeaders.isNotEmpty ? customHeaders : null)
+          .timeout(const Duration(seconds: 10)));
       return response.statusCode == 200;
     } catch (_) {
       return false;
@@ -1332,6 +1360,7 @@ class ApiService {
     String serverUrl, {
     Map<String, String> customHeaders = const {},
     ServerBackend? backend,
+    ClientCertificate? clientCertificate,
   }) async {
     if ((backend ?? ServerBackend.active).isBookOrbit) {
       return BookOrbitApiService.probe(
@@ -1342,13 +1371,15 @@ class ApiService {
     }
     final url = serverUrl.endsWith('/') ? '${serverUrl}ping' : '$serverUrl/ping';
     try {
-      final response = await http
+      final response = await _loginRequest(clientCertificate, (client) => client
           .get(Uri.parse(url), headers: customHeaders.isNotEmpty ? customHeaders : null)
-          .timeout(const Duration(seconds: 15));
+          .timeout(const Duration(seconds: 15)));
       if (response.statusCode == 200) return (ok: true, detail: null);
       return (ok: false, detail: 'Server returned HTTP ${response.statusCode} instead of 200.');
     } catch (e) {
-      return (ok: false, detail: _describePingError(e));
+      return (ok: false, detail: e is PlatformException
+          ? e.message ?? 'Android denied access to the client certificate.'
+          : _describePingError(e));
     }
   }
 
@@ -1382,15 +1413,16 @@ class ApiService {
   }
 
   /// Get the server version via the /status endpoint (no auth needed).
-  static Future<String?> getServerVersion(String serverUrl, {Map<String, String> customHeaders = const {}, ServerBackend? backend}) async {
+  static Future<String?> getServerVersion(String serverUrl, {Map<String, String> customHeaders = const {}, ServerBackend? backend, ClientCertificate? clientCertificate}) async {
     // BookOrbit only tells a signed-in client its version.
     if ((backend ?? ServerBackend.active).isBookOrbit) return null;
     final url = serverUrl.endsWith('/')
         ? '${serverUrl}status'
         : '$serverUrl/status';
     try {
-      final response = await http.get(Uri.parse(url), headers: customHeaders.isNotEmpty ? customHeaders : null)
-          .timeout(const Duration(seconds: 10));
+      final response = await _loginRequest(clientCertificate, (client) => client
+          .get(Uri.parse(url), headers: customHeaders.isNotEmpty ? customHeaders : null)
+          .timeout(const Duration(seconds: 10)));
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body) as Map<String, dynamic>;
         final version = data['serverVersion'] as String?;
@@ -3102,7 +3134,7 @@ class ApiService {
           ? '${itemId.substring(0, 36)}/${itemId.substring(37)}'
           : itemId;
       debugPrint('[API] updateEbookProgress PATCH /api/me/progress/$progressPath');
-      final resp = await http.patch(
+      final resp = await _patch(
         Uri.parse('$_cleanBaseUrl/api/me/progress/$progressPath'),
         headers: _headers,
         body: body,

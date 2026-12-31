@@ -115,6 +115,34 @@ A few of these are only in the pre-release builds so far.
 - **Windows**: download the `windows-setup.exe` from a release and run it.
 - **Wear OS and Android TV**: see their sections below.
 
+### Client certificates on Android
+
+For an Audiobookshelf server that requires mutual TLS, install the client identity
+in Android as a VPN and app user certificate, or use one already installed on the
+device. Enter the server's HTTPS address in Absorb and tap **Choose Android
+client certificate** before signing in with a password or API key. To change or
+remove the selection, open **Settings → Advanced → Connection → Android client
+certificate**.
+
+Absorb stores the selection for that account and HTTPS origin. Android KeyChain
+holds the private key. The selection stays when you sign out and is removed
+when you delete the saved account or change its server address. On a new device,
+or after replacing the certificate in Android, select it again.
+
+Direct audiobook and podcast streams use the client certificate, including
+byte-range requests when seeking. Background playback and Android Auto use the
+same stream path. For a TLS error, check that the selected certificate is current
+and that Android trusts the server certificate for the address you entered.
+Use the final HTTPS address for gateways that redirect. For playback, the server
+needs to allow direct audio and serve byte ranges.
+
+The Android client certificate flow covers Audiobookshelf password and API-key
+sign-in, API requests, and direct audio. Protected cover art, live WebSocket
+updates, browser sign-in, HLS transcoding, new offline downloads, Cast, Wear,
+and the separate background podcast check require their own client certificate
+support. Existing local downloads can still play. iOS and other platforms use
+their existing connection paths.
+
 ## Android Auto
 
 Absorb supports Android Auto for browsing and listening from your car. If you are using the github version, you'll need to enable unknown sources in Android Auto:

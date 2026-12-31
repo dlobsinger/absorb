@@ -1978,6 +1978,9 @@ class DownloadService extends ChangeNotifier {
     if (AppPlatform.lacksDownloads) {
       return 'Downloads are not available in the browser.';
     }
+    if (await api.usesClientCertificate) {
+      return 'Offline downloads are unavailable for this client certificate connection.';
+    }
     if (shouldStart?.call() == false) return null;
     // Episodes are keyed "podcastId-episodeId" everywhere below. A caller
     // holding the bare podcast id (the transcription download prompt did)
@@ -2091,6 +2094,7 @@ class DownloadService extends ChangeNotifier {
     String? episodeId,
     String? libraryId,
   }) async {
+    if (await api.usesClientCertificate) return;
     await init();
 
     if (_activeDownloadIds.contains(itemId)) return;
@@ -2244,7 +2248,14 @@ class DownloadService extends ChangeNotifier {
     String? episodeId,
     String? libraryId,
   }) async {
-    _activeDownloadIds.add(itemId);
+    if (!_activeDownloadIds.add(itemId)) return;
+    if (await api.usesClientCertificate.onError((_, _) => true)) {
+      _activeDownloadIds.remove(itemId);
+      _downloads.remove(itemId);
+      notifyListeners();
+      unawaited(_processQueue());
+      return;
+    }
     _cancelledIds.remove(itemId);
     debugPrint('[Download] Starting "$title" ($itemId)');
 

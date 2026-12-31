@@ -4,6 +4,7 @@ import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../services/api_service.dart';
+import '../services/client_certificate.dart';
 import '../services/bookorbit_admin.dart';
 import '../services/auth_tokens.dart';
 import '../services/android_auto_service.dart';
@@ -329,6 +330,13 @@ class AuthProvider extends ChangeNotifier {
     return null;
   }
 
+  ClientCertificate? clientCertificateFor(String url) {
+    final server = _serverUrl;
+    if (_backend.isBookOrbit || server == null ||
+        normalizeServerUrl(server) != normalizeServerUrl(url)) return null;
+    return ClientCertificate.forAccount(server, _username);
+  }
+
   ApiService _createSessionApi({
     required String baseUrl,
     required String token,
@@ -341,6 +349,7 @@ class AuthProvider extends ChangeNotifier {
       backend: _backend,
       baseUrl: baseUrl,
       mainServerUrl: sessionServer,
+      accountUsername: sessionUsername,
       token: token,
       refreshToken: refreshToken,
       isLegacyToken: isLegacyToken,
@@ -817,6 +826,7 @@ class AuthProvider extends ChangeNotifier {
     ServerBackend backend = ServerBackend.audiobookshelf,
     String? magicLink,
     AppLocalizations? l,
+    ClientCertificate? clientCertificate,
   }) async {
     _accountGen++;
     _errorMessage = null;
@@ -829,6 +839,7 @@ class AuthProvider extends ChangeNotifier {
       url,
       customHeaders: customHeaders,
       backend: backend,
+      clientCertificate: clientCertificate,
     );
     if (!reachable) {
       _errorMessage =
@@ -849,6 +860,7 @@ class AuthProvider extends ChangeNotifier {
             password: password,
             customHeaders: customHeaders,
             backend: backend,
+            clientCertificate: clientCertificate,
           );
 
     if (result?['bookOrbitPasswordOff'] == true) {
@@ -889,20 +901,20 @@ class AuthProvider extends ChangeNotifier {
       return false;
     }
 
-    BookOrbitApiService.clearCaches();
-    _serverUrl = url;
-    // The old account's local address must not pair with the new
-    // tokens while the rest of the switch is still awaiting.
-    _useLocalServer = false;
-    _backend = backend;
-    // Prefer the JWTs returned inside user by current servers, while accepting
-    // the top-level shape and legacy token used by older servers.
     final tokens = AuthTokens.fromResponse(result);
     if (tokens.token == null) {
       _errorMessage =
           l?.authUnexpectedServerResponse ?? 'Unexpected server response';
       return false;
     }
+    if (!await _saveClientCertificate(clientCertificate, url, user, l)) return false;
+
+    BookOrbitApiService.clearCaches();
+    _serverUrl = url;
+    // The old account's local address must not pair with the new
+    // tokens while the rest of the switch is still awaiting.
+    _useLocalServer = false;
+    _backend = backend;
     _isLegacyToken = tokens.isLegacy;
     _accessToken = tokens.token;
     _refreshToken = tokens.refreshToken;
@@ -1040,6 +1052,7 @@ class AuthProvider extends ChangeNotifier {
     Map<String, String> customHeaders = const {},
     ServerBackend backend = ServerBackend.audiobookshelf,
     AppLocalizations? l,
+    ClientCertificate? clientCertificate,
   }) async {
     _accountGen++;
     _errorMessage = null;
@@ -1050,6 +1063,7 @@ class AuthProvider extends ChangeNotifier {
       url,
       customHeaders: customHeaders,
       backend: backend,
+      clientCertificate: clientCertificate,
     );
     if (!reachable) {
       _errorMessage =
@@ -1062,6 +1076,7 @@ class AuthProvider extends ChangeNotifier {
       apiKey: apiKey,
       customHeaders: customHeaders,
       backend: backend,
+      clientCertificate: clientCertificate,
     );
 
     if (user == null) {
@@ -1071,6 +1086,8 @@ class AuthProvider extends ChangeNotifier {
                 'Login failed - check your server address and API key');
       return false;
     }
+
+    if (!await _saveClientCertificate(clientCertificate, url, user, l)) return false;
 
     _serverUrl = url;
     _useLocalServer = false;
@@ -1132,6 +1149,23 @@ class AuthProvider extends ChangeNotifier {
     _isLoading = false;
     notifyListeners();
     return true;
+  }
+
+  Future<bool> _saveClientCertificate(
+    ClientCertificate? certificate,
+    String serverUrl,
+    Map<String, dynamic> user,
+    AppLocalizations? l,
+  ) async {
+    if (certificate == null) return true;
+    try {
+      await certificate.saveFor(serverUrl, user['username'] as String? ?? '');
+      return true;
+    } catch (_) {
+      _errorMessage = l?.clientCertificateSaveFailed ??
+          'Could not save the Android client certificate for this account.';
+      return false;
+    }
   }
 
   /// Login using OIDC callback response data.
@@ -1338,6 +1372,7 @@ class AuthProvider extends ChangeNotifier {
       final remotePing = ApiService.pingServer(
         remoteUrl,
         customHeaders: _customHeaders,
+        clientCertificate: clientCertificateFor(remoteUrl),
       ).timeout(const Duration(seconds: 5), onTimeout: () => false);
       final localReachable = await localPing.timeout(
         const Duration(seconds: 2),
@@ -1361,6 +1396,7 @@ class AuthProvider extends ChangeNotifier {
     final reachable = await ApiService.pingServer(
       remoteUrl,
       customHeaders: _customHeaders,
+      clientCertificate: clientCertificateFor(remoteUrl),
     ).timeout(const Duration(seconds: 5), onTimeout: () => false);
     debugPrint(
       '[Auth] remote ping result: reachable=$reachable (${sw.elapsedMilliseconds}ms)',
@@ -1473,6 +1509,7 @@ class AuthProvider extends ChangeNotifier {
         url,
         customHeaders: _customHeaders,
         backend: _backend,
+        clientCertificate: clientCertificateFor(url),
       );
       if (version != null && gen == _accountGen) {
         _serverVersion = version;
@@ -1552,14 +1589,22 @@ class AuthProvider extends ChangeNotifier {
     _ereaderDevices = const [];
     await _persistEreaderDevices();
 
-    try {
-      if (logoutServer != null && logoutUser != null) {
+    if (logoutServer != null && logoutUser != null) {
+      final accounts = UserAccountService();
+      try {
         if (forgetAccount) {
-          await UserAccountService().removeAccount(logoutServer, logoutUser);
+          await accounts.removeAccount(logoutServer, logoutUser);
         } else {
-          await UserAccountService().clearTokens(logoutServer, logoutUser);
+          await accounts.clearTokens(logoutServer, logoutUser);
         }
+      } catch (_) {
+        try {
+          await accounts.clearTokens(logoutServer, logoutUser);
+        } catch (_) {}
+        _showServerToast('Could not remove the saved account and its client certificate.');
       }
+    }
+    try {
       final prefs = await SharedPreferences.getInstance();
       if (forgetAccount) {
         if (keepServer && logoutServer != null) {
@@ -1788,12 +1833,17 @@ class AuthProvider extends ChangeNotifier {
         );
     if (url == account.serverUrl && headersUnchanged) return true;
 
-    final ok = await UserAccountService().updateAccountConnection(
-      account.serverUrl,
-      account.username,
-      url,
-      customHeaders,
-    );
+    bool ok;
+    try {
+      ok = await UserAccountService().updateAccountConnection(
+        account.serverUrl,
+        account.username,
+        url,
+        customHeaders,
+      );
+    } catch (_) {
+      return false;
+    }
     if (!ok) return false;
 
     // If we just edited the currently active session, update it live.

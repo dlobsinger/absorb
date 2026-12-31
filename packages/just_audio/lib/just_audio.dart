@@ -2193,11 +2193,18 @@ class _ProxyHttpServer {
     _running = true;
     _server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     _server.listen((request) async {
-      if (request.method == 'GET') {
-        final uriPath = _requestKey(request.uri);
-        final handler = _handlerMap[uriPath]!;
-        handler(this, request);
+      if (request.method != 'GET') {
+        request.response.statusCode = HttpStatus.methodNotAllowed;
+        await request.response.close();
+        return;
       }
+      final handler = _handlerMap[_requestKey(request.uri)];
+      if (handler == null) {
+        request.response.statusCode = HttpStatus.notFound;
+        await request.response.close();
+        return;
+      }
+      handler(this, request);
     }, onDone: () {
       _running = false;
     }, onError: (Object e, StackTrace st) {
@@ -2880,7 +2887,8 @@ Uri _encodeDataUrl(String base64Data, String mimeType) =>
 @experimental
 abstract class StreamAudioSource extends IndexedAudioSource {
   Uri? _uri;
-  StreamAudioSource({dynamic tag}) : super(tag: tag);
+  final ProgressiveAudioSourceOptions? options;
+  StreamAudioSource({super.tag, this.options});
 
   @override
   Future<void> _setup(AudioPlayer player) async {
@@ -2895,6 +2903,16 @@ abstract class StreamAudioSource extends IndexedAudioSource {
     }
   }
 
+  /// Stops serving this source's loopback URL when it is no longer playable.
+  void releaseProxy() {
+    final player = _player;
+    final uri = _uri;
+    if (kIsWeb || player == null || uri == null) return;
+    final proxy = player._proxy;
+    proxy._handlerMap.remove(proxy._requestKey(uri));
+    player._audioSources.remove(_id);
+  }
+
   /// Used by the player to request a byte range of encoded audio data in small
   /// chunks, from byte position [start] inclusive (or from the beginning of the
   /// audio data if not specified) to [end] exclusive (or the end of the audio
@@ -2904,7 +2922,8 @@ abstract class StreamAudioSource extends IndexedAudioSource {
 
   @override
   AudioSourceMessage _toMessage() => ProgressiveAudioSourceMessage(
-      id: _id, uri: _uri.toString(), headers: null, tag: tag);
+      id: _id, uri: _uri.toString(), headers: null, tag: tag,
+      options: options?._toMessage());
 }
 
 /// The response for a [StreamAudioSource]. This API is experimental.
@@ -3370,22 +3389,19 @@ _ProxyHandler _proxyHandlerForSource(StreamAudioSource source) {
       request.response.statusCode = 200;
     }
 
-    final completer = Completer<void>();
-    final subscription = stream.listen((event) {
-      request.response.add(event);
-    }, onError: (Object e, StackTrace st) {
-      source._player?._playbackEventSubject.addError(e, st);
-    }, onDone: () {
-      completer.complete();
-    });
-
-    request.response.done.then((dynamic value) {
-      subscription.cancel();
-    });
-
-    await completer.future;
-
-    await request.response.close();
+    try {
+      await request.response.addStream(stream);
+      await request.response.close();
+    } catch (e, st) {
+      // A closed player connection cancels addStream's upstream subscription.
+      // Also finish the response when the stream itself failed.
+      try {
+        await request.response.close();
+      } catch (_) {}
+      if (e is! SocketException && e is! HttpException) {
+        source._player?._playbackEventSubject.addError(e, st);
+      }
+    }
   }
 
   return handler;
