@@ -25,6 +25,7 @@ import 'sleep_timer_service.dart';
 import 'equalizer_service.dart';
 import 'external_audio_output_types.dart';
 import 'android_auto_service.dart';
+import 'auto_certificate_artwork.dart';
 import 'metadata_override_service.dart';
 import 'notification_cover.dart';
 import 'chromecast_service.dart';
@@ -1248,7 +1249,10 @@ class AudioPlayerHandler extends BaseAudioHandler with SeekHandler {
     if (_onAndroid) unawaited(_maybeAutoplayOnCarConnect());
     // Don't await refresh() here — getChildrenOf() handles it:
     // downloads are populated instantly, server data loads in background.
-    return _autoService.getChildrenOf(parentMediaId);
+    return _autoService.prepareArtwork(
+      await _autoService.getChildrenOf(parentMediaId),
+      parentId: parentMediaId,
+    );
   }
 
   DateTime? _lastCarBrowseSeen;
@@ -1362,7 +1366,9 @@ class AudioPlayerHandler extends BaseAudioHandler with SeekHandler {
   @override
   Future<MediaItem?> getMediaItem(String mediaId) async {
     debugPrint('[Handler] getMediaItem($mediaId)');
-    return _autoService.getMediaItem(mediaId);
+    final item = _autoService.getMediaItem(mediaId);
+    if (item == null) return null;
+    return (await _autoService.prepareArtwork([item])).single;
   }
 
   @override
@@ -1371,7 +1377,7 @@ class AudioPlayerHandler extends BaseAudioHandler with SeekHandler {
     Map<String, dynamic>? extras,
   ]) async {
     debugPrint('[Handler] search("$query")');
-    return _autoService.search(query);
+    return _autoService.prepareArtwork(await _autoService.search(query));
   }
 
   @override
@@ -1728,6 +1734,10 @@ class AudioPlayerService extends ChangeNotifier {
   // MediaItem once with a cache-busting URI so the OS re-requests it after the
   // cover has been fetched. Tracks the item already scheduled for this.
   String? _coverRepushItem;
+  String? _stagedCoverKey;
+  Future<Uri?>? _stagedCoverFuture;
+  Uri? _stagedCoverUri;
+  DateTime? _stagedCoverRetryAt;
   Timer? _coverRepushTimer;
 
   void _beginAdvanceBuffering() {
@@ -6323,6 +6333,45 @@ class AudioPlayerService extends ChangeNotifier {
       // from here first, and the notification goes without art until it is.
       // Sent to fetch it itself, it froze the app (see NotificationCover).
       final api = _api;
+      final certificate = api?.clientCertificate;
+      if (api != null && certificate != null) {
+        final showId = _currentItemId ?? coverId;
+        final changed = AndroidAutoService.coverTsFor(showId);
+        final key = jsonEncode([certificate.cacheScope, certificate.bindingRevision, showId, changed, localCover]);
+        if (_stagedCoverKey != key) {
+          _stagedCoverKey = key;
+          _stagedCoverFuture = null;
+          _stagedCoverUri = null;
+          _stagedCoverRetryAt = null;
+        }
+        if (_stagedCoverUri != null) {
+          effectiveCoverUrl = _stagedCoverUri.toString();
+        } else if (_stagedCoverFuture == null &&
+            (_stagedCoverRetryAt?.isBefore(DateTime.now()) ?? true)) {
+          final future = () async {
+            if (!await api.usesClientCertificate) return null;
+            return AutoCertificateArtwork.instance.prepare(
+              api, showId, updatedAt: changed,
+              localPath: _downloadService.isOwnDownload(itemId) ? localCover : null,
+              activeApi: AndroidAutoService().getApi,
+            );
+          }();
+          _stagedCoverFuture = future;
+          unawaited(future.then((uri) {
+            if (_stagedCoverKey != key) return;
+            _stagedCoverUri = uri;
+            if (uri != null && _currentItemId == showId &&
+                _api?.clientCertificate?.cacheScope == certificate.cacheScope) {
+              _scheduleStreamedCoverRepush(itemId, after: Duration.zero);
+            }
+          }).whenComplete(() {
+            if (_stagedCoverFuture == future) {
+              _stagedCoverFuture = null;
+              _stagedCoverRetryAt = DateTime.now().add(const Duration(seconds: 30));
+            }
+          }).catchError((Object _) {}));
+        }
+      }
       if (streamed &&
           api != null &&
           api.isBookOrbit &&
@@ -6827,6 +6876,14 @@ class AudioPlayerService extends ChangeNotifier {
             last.itemId, AndroidAutoService.coverTsFor(last.itemId)) &&
         !await NotificationCover.save(last.api, last.itemId)) {
       return null;
+    }
+    if (await last.api.usesClientCertificate) {
+      return AutoCertificateArtwork.instance.prepare(
+        last.api, last.itemId,
+        updatedAt: AndroidAutoService.coverTsFor(last.itemId),
+        localPath: _downloadService.isOwnDownload(last.key) ? saved : null,
+        activeApi: AndroidAutoService().getApi,
+      );
     }
     return Uri.tryParse(AndroidAutoService.localCoverUri(
         streamed || picked != null ? last.itemId : last.key));

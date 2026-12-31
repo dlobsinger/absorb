@@ -2,6 +2,11 @@ package com.barnabas.absorb
 
 import android.content.ContentProvider
 import android.content.ContentValues
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
+import android.os.Binder
+import android.os.Process
+import com.barnabas.absorb.mtls.MtlsBindings
 import android.database.Cursor
 import android.database.MatrixCursor
 import android.net.Uri
@@ -44,8 +49,14 @@ class CoverContentProvider : ContentProvider() {
     override fun onCreate(): Boolean = true
 
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor? {
-        val itemId = extractItemId(uri) ?: return null
         val context = context ?: return null
+        if (uri.pathSegments.firstOrNull() == "keychain") {
+            if (mode != "r") return null
+            val file = protectedCoverFile(context, uri) ?: return null
+            return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+        }
+        if (MtlsBindings.activeArtworkScope(context) != null) return null
+        val itemId = extractItemId(uri) ?: return null
         val ts = uri.getQueryParameter("ts")
         invalidateStaleCacheIfNeeded(context, itemId, uri)
         val coverFile = findCoverFile(context, itemId)
@@ -78,12 +89,15 @@ class CoverContentProvider : ContentProvider() {
         selectionArgs: Array<out String>?,
         sortOrder: String?
     ): Cursor? {
-        val itemId = extractItemId(uri) ?: return null
         val context = context ?: return null
-        invalidateStaleCacheIfNeeded(context, itemId, uri)
-        val coverFile = findCoverFile(context, itemId)
-            ?: fetchAndCache(context, itemId)
-            ?: return null
+        val coverFile = if (uri.pathSegments.firstOrNull() == "keychain") {
+            protectedCoverFile(context, uri) ?: return null
+        } else {
+            if (MtlsBindings.activeArtworkScope(context) != null) return null
+            val itemId = extractItemId(uri) ?: return null
+            invalidateStaleCacheIfNeeded(context, itemId, uri)
+            findCoverFile(context, itemId) ?: fetchAndCache(context, itemId) ?: return null
+        }
 
         val cols = projection ?: arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)
         val cursor = MatrixCursor(cols.map { it }.toTypedArray())
@@ -97,6 +111,37 @@ class CoverContentProvider : ContentProvider() {
         cursor.addRow(row)
         return cursor
     }
+
+    private fun protectedCoverFile(context: android.content.Context, uri: Uri): File? {
+        if (!trustedArtworkCaller(context)) return null
+        val parts = uri.pathSegments
+        val digest = Regex("^[0-9a-f]{64}$")
+        if (parts.size != 3 || !digest.matches(parts[1]) || !digest.matches(parts[2])) return null
+        if (MtlsBindings.activeArtworkScope(context) != parts[1]) return null
+        val file = File(context.cacheDir, "auto_keychain/${parts[1]}/${parts[2]}")
+        return file.takeIf { it.isFile && it.length() > 0 }
+    }
+
+    private fun trustedArtworkCaller(context: android.content.Context): Boolean {
+        if (Binder.getCallingUid() == Process.myUid()) return true
+        val gearhead = "com.google.android.projection.gearhead"
+        if (callingPackage != gearhead) return false
+        val pm = context.packageManager
+        return try {
+            val auto = pm.getApplicationInfo(gearhead, 0)
+            if (auto.uid != Binder.getCallingUid()) return false
+            if (isSystemApp(auto)) return true
+            val gms = pm.getApplicationInfo("com.google.android.gms", 0)
+            isSystemApp(gms) && pm.checkSignatures(auto.uid, gms.uid) == PackageManager.SIGNATURE_MATCH
+        } catch (_: PackageManager.NameNotFoundException) {
+            false
+        } catch (_: SecurityException) {
+            false
+        }
+    }
+
+    private fun isSystemApp(info: ApplicationInfo): Boolean =
+        info.flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0
 
     // ── Server fetch + cache ──
 

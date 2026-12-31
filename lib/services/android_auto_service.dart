@@ -8,6 +8,7 @@ import 'package:flutter/foundation.dart';
 import 'package:home_widget/home_widget.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'api_service.dart';
+import 'auto_certificate_artwork.dart';
 import 'home_widget_service.dart';
 import 'server_backend.dart';
 import 'audio_player_service.dart';
@@ -337,6 +338,65 @@ class AndroidAutoService {
 
   Future<ApiService?> getApi() async =>
       ApiService.fromPersistedSession(await SharedPreferences.getInstance());
+
+  /// Routes Android media browser art through files already staged by Absorb.
+  /// Cold browsing never has to wait for an entire page of images.
+  Future<List<MediaItem>> prepareArtwork(
+    List<MediaItem> items, {
+    String? parentId,
+  }) async {
+    if (!AppPlatform.isAndroid || !items.any((item) => item.artUri?.scheme == 'content')) {
+      return items;
+    }
+    final api = await getApi();
+    if (api == null || !await api.usesClientCertificate) return items;
+    final available = <int, Uri>{};
+    final jobs = <Future<void>>[];
+    final downloads = DownloadService();
+    for (var i = 0; i < items.length; ++i) {
+      final item = items[i];
+      final path = item.artUri?.pathSegments;
+      if (path == null || path.length != 2 || path.first != 'cover') continue;
+      final downloadedId = AutoMediaIds.absItemId(item.id);
+      final saved = downloadedId != null && downloads.isOwnDownload(downloadedId)
+          ? downloads.getInfo(downloadedId).localCoverPath
+          : null;
+      final id = path.last;
+      if (id.startsWith('own_')) continue;
+      final index = i;
+      jobs.add(AutoCertificateArtwork.instance.prepare(
+        api, id, updatedAt: coverTsFor(id), localPath: saved, activeApi: getApi,
+      ).then<void>((uri) {
+        if (uri != null) available[index] = uri;
+      }, onError: (Object _, StackTrace __) {}));
+    }
+    final stage = Future.wait(jobs);
+    try {
+      await stage.timeout(const Duration(seconds: 2));
+    } on TimeoutException {
+      if (parentId != null) {
+        final ready = available.length;
+        unawaited(stage.then((_) async {
+          if (available.length > ready &&
+              (await getApi())?.clientCertificate?.cacheScope == api.clientCertificate?.cacheScope) {
+            // ignore: deprecated_member_use
+            await AudioServiceBackground.notifyChildrenChanged(parentId);
+          }
+        }).catchError((Object _) {}));
+      }
+    }
+    return [
+      for (var i = 0; i < items.length; ++i)
+        if (items[i].artUri?.scheme == 'content')
+          items[i].copyWith(artUri: available[i], extras: {
+            for (final entry in (items[i].extras ?? const <String, dynamic>{}).entries)
+              if (entry.key != 'artUri') entry.key: entry.value,
+            if (available[i] != null) 'artUri': available[i].toString(),
+          })
+        else
+          items[i],
+    ];
+  }
 
   Future<String?> getDefaultLibraryId() async {
     // Prefer the user's selected library (set in-app) over the server default

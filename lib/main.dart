@@ -446,6 +446,9 @@ void main(List<String> args) async {
         ChangeNotifierProvider(create: (_) {
           final auth = AuthProvider();
           CoverArtworkCache.install(() => auth.apiService);
+          DownloadService.activeCertificateScope =
+              () => auth.apiService?.clientCertificate?.cacheScope;
+          auth.addListener(DownloadService().invalidateStaleCertificateDownloads);
           return auth;
         }),
         ChangeNotifierProxyProvider<AuthProvider, LibraryProvider>(

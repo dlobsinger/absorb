@@ -1,5 +1,8 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:cached_network_image/cached_network_image.dart';
+import 'package:cached_network_image_platform_interface/cached_network_image_platform_interface.dart'
+    show ImageRenderMethodForWeb;
 import 'package:provider/provider.dart';
 import 'cover_badges.dart';
 import '../providers/library_provider.dart';
@@ -560,7 +563,12 @@ class _EpisodeCard extends StatelessWidget {
         ? ColoredBox(color: cs.surfaceContainerHigh)
         : isLocalFilePath(coverUrl)
         ? Image.file(File(coverUrl), fit: BoxFit.cover)
-        : Image.network(coverUrl, fit: BoxFit.cover, headers: lib.mediaHeaders);
+        : Image(
+            image: CachedNetworkImageProvider(coverUrl, headers: lib.mediaHeaders,
+                                  imageRenderMethodForWeb: ImageRenderMethodForWeb.HttpGet),
+            fit: BoxFit.cover,
+            errorBuilder: (_, __, ___) => ColoredBox(color: cs.surfaceContainerHigh),
+          );
 
     // Get episode info from recentEpisode
     final episode = item['recentEpisode'] as Map<String, dynamic>?;
@@ -653,10 +661,10 @@ class _EpisodeCard extends StatelessWidget {
                             )
                           : BlurPaddedCover(
                               blurChild: softCover(coverUrl, headers: lib.mediaHeaders),
-                              child: Image.network(
-                                coverUrl,
+                              child: Image(
+                                image: CachedNetworkImageProvider(coverUrl, headers: lib.mediaHeaders,
+                                  imageRenderMethodForWeb: ImageRenderMethodForWeb.HttpGet),
                                 fit: BoxFit.contain,
-                                headers: lib.mediaHeaders,
                                 errorBuilder: (_, __, ___) => Container(
                                   color: cs.surfaceContainerHigh,
                                   child: Icon(

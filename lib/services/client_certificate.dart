@@ -62,6 +62,16 @@ class ClientCertificate {
         : ClientCertificate._(origin, {'selection': selection});
   }
 
+  static final _bindingRevisions = <String, int>{};
+
+  int get bindingRevision => _bindingRevisions[cacheScope] ?? 0;
+
+  void _bindingChanged() {
+    if (cacheScope case final String scope) {
+      _bindingRevisions[scope] = bindingRevision + 1;
+    }
+  }
+
   final String origin;
   final Map<String, String> _key;
   /// Opaque account partition for protected cached resources.
@@ -101,6 +111,7 @@ class ClientCertificate {
       ...account._arguments,
       'selection': selection,
     });
+    account._bindingChanged();
   }
 
   Future<void> discard() async {
@@ -109,7 +120,10 @@ class ClientCertificate {
     }
   }
 
-  Future<void> remove() => _channel.invokeMethod<void>('remove', _arguments);
+  Future<void> remove() async {
+    await _channel.invokeMethod<void>('remove', _arguments);
+    _bindingChanged();
+  }
 
   /// Creates an authenticated request whose body is pulled in bounded chunks.
   /// The caller must consume [ClientCertificateResponse.body] or close it.

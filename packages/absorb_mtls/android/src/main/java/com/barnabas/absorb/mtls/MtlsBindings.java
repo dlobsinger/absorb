@@ -1,6 +1,7 @@
 package com.barnabas.absorb.mtls;
 
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.security.KeyChain;
 import android.security.KeyChainException;
 import android.util.AtomicFile;
@@ -20,11 +21,12 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import okhttp3.HttpUrl;
+import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
 /** KeyChain references only. The private key never leaves Android's credential store. */
-final class MtlsBindings {
+public final class MtlsBindings {
     private static final Map<String, Selection> selections = new HashMap<>();
     private static final long SELECTION_NANOS = TimeUnit.MINUTES.toNanos(30);
 
@@ -35,6 +37,33 @@ final class MtlsBindings {
             throw new IllegalArgumentException("Invalid account key");
         }
         return digest((account + "\0" + origin).getBytes(StandardCharsets.UTF_8));
+    }
+
+    /** Account partition used by the local-only artwork provider. */
+    public static String activeArtworkScope(Context context) {
+        SharedPreferences prefs = context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE);
+        String server = prefs.getString("flutter.server_url", "");
+        String username = prefs.getString("flutter.username", "");
+        String token = prefs.getString("flutter.token", "");
+        if (server.isEmpty() || username.isEmpty() || token.isEmpty()
+                || "bookorbit".equals(prefs.getString("flutter.server_backend", ""))) return null;
+        server = server.trim().replaceAll("\\s+", "").replaceAll("/+$", "");
+        String accountScope = server.replaceFirst("^https?://", "") + "_" + username;
+        if (!accountScope.equals(prefs.getString("flutter.active_account_scope", ""))) return null;
+        try {
+            HttpUrl origin = MtlsHttp.httpsUrl(server).newBuilder()
+                    .encodedPath("/").query(null).build();
+            String account = new JSONArray().put(server).put(username).toString()
+                    .replace("\\/", "/");
+            if (!exists(context, slot(account, origin))) return null;
+            byte[] digest = MessageDigest.getInstance("SHA-256")
+                    .digest(account.getBytes(StandardCharsets.UTF_8));
+            StringBuilder hex = new StringBuilder(digest.length * 2);
+            for (byte b : digest) hex.append(String.format(java.util.Locale.ROOT, "%02x", b & 0xff));
+            return hex.toString();
+        } catch (IllegalArgumentException | NoSuchAlgorithmException e) {
+            return null;
+        }
     }
 
     // Selections and disk metadata are used only by the control executor.

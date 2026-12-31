@@ -143,14 +143,19 @@ Use the final HTTPS address for gateways that redirect. For playback, the server
 needs to allow direct audio and serve byte ranges.
 
 The Android client certificate flow covers Audiobookshelf password and API-key
-sign-in, API requests, direct audio, and Audiobookshelf cover art in the
-library, detail views, and player.
-Protected artwork in playback notifications, Android Auto browsing, and home
-widgets uses separate paths, as do some admin artwork previews. Live WebSocket updates, browser sign-in, HLS
-transcoding, new offline downloads, Cast, Wear, multipart uploads, and the
-separate background podcast check also require their own client certificate
-support. Existing local downloads can still play. iOS and other platforms use
-their existing connection paths.
+sign-in, API requests, direct audio, and cover art in the library, detail
+views, player, and Android Auto. Android Auto reads local copies prepared
+by Absorb and may show a placeholder while those copies are loading.
+
+Podcast episodes can be downloaded over the same connection and played
+offline after the download completes. Keep Absorb running until the download
+finishes. If Android stops the app during a transfer, start the download
+again. Wi-Fi-only downloads stop if the Wi-Fi connection is lost.
+
+New audiobook downloads, background podcast download jobs, live WebSocket
+updates, browser sign-in, HLS transcoding, Cast, Wear, multipart uploads,
+home widget artwork, and some admin previews require separate support.
+iOS and other platforms use their existing connection paths.
 
 ## Android Auto
 
