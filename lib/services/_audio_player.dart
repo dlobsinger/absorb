@@ -10,6 +10,7 @@ export 'package:just_audio/just_audio.dart'
         UriAudioSource,
         ConcatenatingAudioSource,
         ProgressiveAudioSource,
+        HlsAudioSource,
         PlayerState,
         PlaybackEvent,
         ProcessingState,

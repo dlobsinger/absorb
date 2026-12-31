@@ -50,6 +50,7 @@ import androidx.media3.exoplayer.dash.DashMediaSource; // Deprecated
 import androidx.media3.exoplayer.hls.HlsMediaSource; // Deprecated
 import androidx.media3.exoplayer.trackselection.TrackSelectionArray;
 import androidx.media3.datasource.DataSource;
+import com.barnabas.absorb.mtls.MtlsHls;
 import androidx.media3.datasource.DefaultDataSource;
 import androidx.media3.datasource.DefaultHttpDataSource;
 import androidx.media3.datasource.cache.Cache;
@@ -818,6 +819,11 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
     @androidx.annotation.OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)
     private DataSource.Factory buildDataSourceFactory(Map<?, ?> headers) {
         final Map<String, String> stringHeaders = castToStringMap(headers);
+        // The marker is local. Protected HLS must never enter the normal
+        // redirect-following HTTP stack, file/content handlers or shared cache.
+        if (stringHeaders != null && stringHeaders.containsKey("X-Absorb-Mtls-Hls")) {
+            return MtlsHls.factory(context, stringHeaders.get("X-Absorb-Mtls-Hls"));
+        }
         String userAgent = null;
         if (stringHeaders != null) {
             userAgent = stringHeaders.remove("User-Agent");

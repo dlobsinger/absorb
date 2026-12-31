@@ -338,6 +338,14 @@ class AuthProvider extends ChangeNotifier {
   }
 
   int _socketConnectionGeneration = 0;
+  Object _socketSession = Object();
+
+  /// Detach before changing credentials, including during async account setup.
+  void _invalidateSessionSocket() {
+    _socketConnectionGeneration++;
+    _socketSession = Object();
+    SocketService().clearConnection();
+  }
 
   Future<void> refreshSessionSocket({String? target}) async {
     final generation = ++_socketConnectionGeneration;
@@ -347,14 +355,22 @@ class AuthProvider extends ChangeNotifier {
     if (server == null || _accessToken == null) return;
     socket.clearConnection();
     final certificate = clientCertificateFor(server);
-    if (await certificate?.isConfigured().onError((_, _) => true) ?? false) {
-      return;
-    }
+    final configured = await certificate?.isConfigured().onError((_, _) => true) ?? false;
+    // Never forward the remote identity to an alternate local address.
+    if (configured && clientCertificateFor(target ?? server) == null) return;
     if (generation != _socketConnectionGeneration || accountGeneration != _accountGen) return;
     final token = _accessToken;
     if (token == null) return;
-    socket.onTokenExpired = () async => await apiService?.refreshAccessTokenNow() ?? false;
-    socket.connect(target ?? server, token, customHeaders: _customHeaders);
+    final session = _socketSession;
+    socket.onTokenExpired = () async =>
+        session == _socketSession && (await apiService?.refreshAccessTokenNow() ?? false);
+    socket.connect(
+      target ?? server,
+      token,
+      customHeaders: _customHeaders,
+      clientCertificate: configured ? certificate : null,
+      session: session,
+    );
   }
 
   ApiService _createSessionApi({
@@ -413,6 +429,7 @@ class AuthProvider extends ChangeNotifier {
     final refreshUnchanged =
         newRefreshToken == null || newRefreshToken == _refreshToken;
     if (_accessToken == newAccessToken && refreshUnchanged) return true;
+    final session = _socketSession;
     _accessToken = newAccessToken;
     if (newRefreshToken != null) _refreshToken = newRefreshToken;
     var persisted = false;
@@ -443,8 +460,10 @@ class AuthProvider extends ChangeNotifier {
     } catch (e) {
       debugPrint('[Auth] Failed to persist refreshed tokens: $e');
     }
-    // Push new token to socket
-    SocketService().updateToken(_accessToken!);
+    // Persistence can outlive a switch, logout or another token rotation.
+    if (session != _socketSession || _accessToken != newAccessToken ||
+        !_isCurrentSession(sessionServer, sessionUsername)) return persisted;
+    SocketService().updateToken(newAccessToken, session: session);
     // Keep the paired Wear OS app's cached token in sync.
     _pushSessionToWear();
     notifyListeners();
@@ -555,6 +574,7 @@ class AuthProvider extends ChangeNotifier {
   /// tokens, and carry on with what is on the phone. Playback keeps going;
   /// listening queues like offline and goes up after the next sign-in.
   Future<void> _signOutKeepingAccount() async {
+    _invalidateSessionSocket();
     final server = _serverUrl;
     final user = _username;
     _accessToken = null;
@@ -587,6 +607,7 @@ class AuthProvider extends ChangeNotifier {
   /// Open the app signed out on [account], whose session already ended, to
   /// listen to what is on the phone (the sign-in screen's play downloads).
   void continueSignedOut(SavedAccount account) {
+    _invalidateSessionSocket();
     _serverUrl = account.serverUrl;
     _username = account.username;
     _userId = account.userId;
@@ -605,6 +626,7 @@ class AuthProvider extends ChangeNotifier {
   /// Try to restore a saved session from SharedPreferences.
   /// If the server is unreachable, still restore credentials so offline mode works.
   Future<void> tryRestoreSession() async {
+    _invalidateSessionSocket();
     final sw = Stopwatch()..start();
     debugPrint('[Auth] tryRestoreSession started');
     _isLoading = true;
@@ -947,6 +969,7 @@ class AuthProvider extends ChangeNotifier {
     if (!await _saveClientCertificate(clientCertificate, url, user, l)) return false;
 
     BookOrbitApiService.clearCaches();
+    _invalidateSessionSocket();
     _serverUrl = url;
     // The old account's local address must not pair with the new
     // tokens while the rest of the switch is still awaiting.
@@ -1129,6 +1152,7 @@ class AuthProvider extends ChangeNotifier {
 
     if (!await _saveClientCertificate(clientCertificate, url, user, l)) return false;
 
+    _invalidateSessionSocket();
     _serverUrl = url;
     _useLocalServer = false;
     _backend = backend;
@@ -1233,6 +1257,7 @@ class AuthProvider extends ChangeNotifier {
     }
 
     BookOrbitApiService.clearCaches();
+    _invalidateSessionSocket();
     _serverUrl = url;
     _useLocalServer = false;
     _backend = backend;
@@ -1566,6 +1591,7 @@ class AuthProvider extends ChangeNotifier {
   }) async {
     if (revokeServerSession) await adoptCompanionTokens();
     _accountGen++;
+    _invalidateSessionSocket();
     _signedOut = false;
 
     // Stop any active playback
@@ -1612,6 +1638,7 @@ class AuthProvider extends ChangeNotifier {
       await api.revokeServerSession(allDevices: allDevices);
     }
 
+    _invalidateSessionSocket();
     _accessToken = null;
     _refreshToken = null;
     _isLegacyToken = false;
@@ -1696,6 +1723,7 @@ class AuthProvider extends ChangeNotifier {
       account.username,
     );
     if (selected == null) return false;
+    _invalidateSessionSocket();
     _startOnAbsorbingAfterAccountChange = true;
 
     // Notify widgets that read scoped settings (e.g. card button layout) so
@@ -1731,7 +1759,9 @@ class AuthProvider extends ChangeNotifier {
       await EqualizerService().reloadForActiveAccount();
     }
 
-    // Set credentials
+    // The old session may have attempted a reconnect while settings loaded.
+    if (gen != _accountGen) return false;
+    _invalidateSessionSocket();
     _serverUrl = selected.serverUrl;
     _useLocalServer = false;
     _backend = selected.backend;
@@ -1890,6 +1920,7 @@ class AuthProvider extends ChangeNotifier {
     final isActiveSession =
         account.serverUrl == _serverUrl && account.username == _username;
     if (isActiveSession) {
+      _invalidateSessionSocket();
       _serverUrl = url;
       _customHeaders = Map.unmodifiable(customHeaders);
       _serverReachable = true;

@@ -135,6 +135,36 @@ public final class AbsorbMtlsPlugin implements FlutterPlugin, ActivityAware {
                         }
                     });
                     break;
+                case "socketOpen":
+                case "socketRead":
+                case "socketSend":
+                case "socketClose":
+                    MtlsSocket.handle(owner, owner.context, CONTROL, NETWORK, call, result);
+                    break;
+                case "registerHls":
+                    submit(CONTROL, result, () -> {
+                        if (!owner.attached) {
+                            error(result, "cancelled", "The Flutter engine was detached");
+                            return;
+                        }
+                        try {
+                            String id = MtlsHls.register(
+                                    owner, required(call, "account"), required(call, "server"),
+                                    required(call, "playlist"), call.argument("headers"));
+                            if (owner.attached) result.success(id);
+                            else {
+                                MtlsHls.revoke(owner, id);
+                                error(result, "cancelled", "The Flutter engine was detached");
+                            }
+                        } catch (RuntimeException e) {
+                            error(result, "invalid_request", "Invalid protected HLS route");
+                        }
+                    });
+                    break;
+                case "revokeHls":
+                    MtlsHls.revoke(owner, required(call, "id"));
+                    result.success(null);
+                    break;
                 case "open":
                     open(owner, call, result);
                     break;
@@ -450,6 +480,8 @@ public final class AbsorbMtlsPlugin implements FlutterPlugin, ActivityAware {
     }
 
     private static void cancelMatching(Engine owner, String slot) {
+        MtlsSocket.cancelMatching(owner, slot);
+        MtlsHls.cancelMatching(owner, slot);
         synchronized (REQUESTS) {
             List<Transfer> cancelled = new ArrayList<>();
             for (Transfer transfer : REQUESTS.values()) {

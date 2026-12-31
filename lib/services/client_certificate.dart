@@ -125,6 +125,37 @@ class ClientCertificate {
     _bindingChanged();
   }
 
+  Future<String> registerHls(
+    String server,
+    String playlist,
+    Map<String, String> headers,
+  ) async => (await _channel.invokeMethod<String>('registerHls', {
+    ..._arguments,
+    'server': server,
+    'playlist': playlist,
+    'headers': headers,
+  }))!;
+
+  static Future<void> revokeHls(String id) =>
+      _channel.invokeMethod<void>('revokeHls', {'id': id});
+
+  /// The WebSocket upgrade runs over HTTPS using a saved account binding.
+  Future<void> openSocket(
+    String id,
+    Uri url,
+    Map<String, dynamic>? headers,
+  ) async {
+    if (!_key.containsKey('account') || !matches(url)) {
+      throw StateError('The socket does not match the saved account origin.');
+    }
+    await _channel.invokeMethod<void>('socketOpen', {
+      ..._arguments,
+      'id': id,
+      'url': url.toString(),
+      'headers': headers,
+    });
+  }
+
   /// Hands an Audiobookshelf episode's permanent, token-free media links
   /// to Android's durable worker. The worker resolves the current session.
   Future<void> enqueuePodcastDownload(

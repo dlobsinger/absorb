@@ -1,6 +1,9 @@
 import 'package:flutter/foundation.dart';
 import 'package:socket_io_client/socket_io_client.dart' as io;
 
+import 'client_certificate.dart';
+import 'client_certificate_socket_stub.dart'
+    if (dart.library.io) 'client_certificate_socket.dart';
 import 'player_settings.dart';
 import 'server_backend.dart';
 
@@ -16,6 +19,9 @@ class SocketService {
   SocketService._();
 
   io.Socket? _socket;
+  ClientCertificate? _clientCertificate;
+  CertificateSocketAdapter? _adapter;
+  Object? _session;
   String? _token;
   String? _serverUrl;
   DateTime? _connectedAt;
@@ -33,11 +39,13 @@ class SocketService {
     if (message == 'Token expired' && refresh != null && !_askedForToken) {
       _askedForToken = true;
       debugPrint('[Socket] Token expired - getting a new one');
+      final connection = _socket;
       refresh().then((ok) {
-        if (ok) return;
+        if (ok || connection != _socket) return;
         debugPrint('[Socket] No new token - leaving live updates off');
         disconnect();
       }, onError: (Object e) {
+        if (connection != _socket) return;
         debugPrint('[Socket] New token failed: $e');
         disconnect();
       });
@@ -93,10 +101,20 @@ class SocketService {
 
   io.Socket _createSocket(String serverUrl) {
     final target = socketTargetForServerUrl(serverUrl);
-    return io.io(
-      target.origin,
-      buildSocketOptions(target.path, customHeaders: _customHeaders),
-    );
+    final options = buildSocketOptions(target.path, customHeaders: _customHeaders);
+    if (_clientCertificate case final certificate?) {
+      _adapter = CertificateSocketAdapter(certificate);
+      options['httpClientAdapter'] = _adapter;
+    }
+    final socket = io.io(target.origin, options);
+    if (_adapter != null) {
+      // A gateway can deny upgrades while HTTPS playback is still healthy.
+      // Manager owns the retry budget. Release only the live connection.
+      socket.io.once('reconnect_failed', (_) {
+        if (_socket == socket) softDisconnect();
+      });
+    }
+    return socket;
   }
 
   /// Called when the server pushes a progress update (cross-device sync).
@@ -369,7 +387,8 @@ class SocketService {
   void Function(List<Map<String, dynamic>> devices)? onEreaderDevicesUpdated;
 
   /// Update the stored token (e.g. after a JWT refresh) and re-auth if connected.
-  void updateToken(String newToken) {
+  void updateToken(String newToken, {required Object session}) {
+    if (!identical(session, _session)) return;
     _token = newToken;
     if (_socket?.connected == true) {
       debugPrint('[Socket] Re-authenticating with refreshed token');
@@ -377,7 +396,13 @@ class SocketService {
     }
   }
 
-  void connect(String serverUrl, String token, {Map<String, String> customHeaders = const {}}) {
+  void connect(
+    String serverUrl,
+    String token, {
+    Map<String, String> customHeaders = const {},
+    ClientCertificate? clientCertificate,
+    required Object session,
+  }) {
     // Only the connection: the callbacks were set for this one just before.
     softDisconnect();
 
@@ -388,6 +413,9 @@ class SocketService {
     _token = token;
     _serverUrl = serverUrl;
     _customHeaders = customHeaders;
+    _session = session;
+    _clientCertificate = clientCertificate;
+    _askedForToken = false;
 
     // E-ink mode never holds a live socket (battery first) - keep the
     // credentials so turning the mode off can reconnect, but stop short of
@@ -569,6 +597,8 @@ class SocketService {
     _token = null;
     _serverUrl = null;
     _customHeaders = const {};
+    _session = null;
+    _clientCertificate = null;
   }
 
   void disconnect() {
@@ -589,6 +619,8 @@ class SocketService {
   /// Disconnect the socket but keep callbacks and credentials so we can
   /// cheaply reconnect later without re-wiring everything.
   void softDisconnect() {
+    _adapter?.dispose();
+    _adapter = null;
     if (_socket == null) return;
     debugPrint('[Battery] Socket DISCONNECTED (soft, battery saving)');
     _socket!.dispose();

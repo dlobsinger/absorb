@@ -2555,12 +2555,7 @@ class ApiService {
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body) as Map<String, dynamic>;
         final tracks = data['audioTracks'] as List<dynamic>?;
-        debugPrint('[ABS] Session ID: ${data['id']}');
-        debugPrint('[ABS] Audio tracks: ${tracks?.length ?? 0}');
-        if (tracks != null && tracks.isNotEmpty) {
-          final firstTrack = tracks.first as Map<String, dynamic>;
-          debugPrint('[ABS] First track contentUrl: ${firstTrack['contentUrl']}');
-        }
+        debugPrint('[ABS] Audio tracks: ${tracks?.length ?? 0}, play method: ${data['playMethod']}');
         return data;
       } else {
         debugPrint('[ABS] Play session failed: ${response.body}');

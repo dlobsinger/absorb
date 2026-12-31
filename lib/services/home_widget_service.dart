@@ -1275,11 +1275,11 @@ class HomeWidgetService {
     // np_is_downloaded is false.
     await HomeWidget.saveWidgetData<String>(
       'np_stream_urls_json',
-      jsonEncode(player.activeStreamUrls),
+      jsonEncode(AppPlatform.isIOS ? player.activeStreamUrls : const <String>[]),
     );
     await HomeWidget.saveWidgetData<String>(
       'np_stream_headers_json',
-      jsonEncode(player.activeStreamHeaders),
+      jsonEncode(AppPlatform.isIOS ? player.activeStreamHeaders : const <String, String>{}),
     );
 
     // Multi-track support: cumulative track start offsets so the native

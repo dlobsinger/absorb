@@ -136,15 +136,18 @@ identify the account. On a new device,
 or after replacing the certificate in Android, select it again.
 
 Direct audiobook and podcast streams use the client certificate, including
-byte-range requests when seeking. Background playback and Android Auto use the
-same stream path. For a TLS error, check that the selected certificate is current
-and that Android trusts the server certificate for the address you entered.
-Use the final HTTPS address for gateways that redirect. For playback, the server
-needs to allow direct audio and serve byte ranges.
+byte-range requests when seeking. Audiobookshelf HLS transcoding uses the same
+certificate for the session playlist and its media. Keep HLS files on the
+configured HTTPS origin under the session directory. If a gateway requires a
+new bearer token during a long HLS stream, reopen playback after the token is
+refreshed. Background playback and Android Auto use the same stream paths.
+For a TLS error, check that the selected certificate is current and Android
+trusts the server certificate. Enter the final HTTPS address for gateways
+that redirect.
 
 The Android client certificate flow covers Audiobookshelf password and API-key
-sign-in, API requests, direct audio, and cover art in the library, detail
-views, player, and Android Auto. Android Auto reads local copies prepared
+sign-in, API requests, live Socket.IO updates on the configured server,
+and cover art in the library, detail views, player, and Android Auto. Android Auto reads local copies prepared
 by Absorb and may show a placeholder while those copies are loading.
 
 Android can continue Audiobookshelf podcast downloads in the background
@@ -159,9 +162,8 @@ exhausted its attempts.
 
 Now Playing and Continue home widgets use saved episode artwork when
 available and the same Android certificate to fetch protected covers.
-New audiobook downloads, live WebSocket updates, browser sign-in, HLS
-transcoding, Cast, Wear, multipart uploads, and some admin previews
-require separate support. iOS and other platforms use their existing paths.
+New audiobook downloads, browser sign-in, Cast, Wear, multipart uploads,
+and some admin previews require separate support. iOS and other platforms use their existing paths.
 
 ## Android Auto
 

@@ -39,8 +39,7 @@ public final class MtlsBindings {
         return digest((account + "\0" + origin).getBytes(StandardCharsets.UTF_8));
     }
 
-    /** Account partition used by the local-only artwork provider. */
-    public static String activeArtworkScope(Context context) {
+    static String activeAccount(Context context) {
         SharedPreferences prefs = context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE);
         String server = prefs.getString("flutter.server_url", "");
         String username = prefs.getString("flutter.username", "");
@@ -56,6 +55,17 @@ public final class MtlsBindings {
             String account = new JSONArray().put(server).put(username).toString()
                     .replace("\\/", "/");
             if (!exists(context, slot(account, origin))) return null;
+            return account;
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+
+    /** Account partition used by the local-only artwork provider. */
+    public static String activeArtworkScope(Context context) {
+        String account = activeAccount(context);
+        if (account == null) return null;
+        try {
             byte[] digest = MessageDigest.getInstance("SHA-256")
                     .digest(account.getBytes(StandardCharsets.UTF_8));
             StringBuilder hex = new StringBuilder(digest.length * 2);
