@@ -162,11 +162,13 @@ class ContinueWidget : AppWidgetProvider() {
 
         private enum class Layout { SINGLE, FEATURED, LIST, ROW, COVERS }
 
-        fun readBooks(data: SharedPreferences): List<Book> {
+        fun readBooks(context: Context, data: SharedPreferences): List<Book> {
             val array = WidgetPrefs.jsonArray(data, "widget_books") ?: return emptyList()
+            val scope = com.barnabas.absorb.mtls.MtlsBindings.activeArtworkScope(context)
             val books = ArrayList<Book>()
             for (i in 0 until array.length()) {
                 val o = array.optJSONObject(i) ?: continue
+                if (o.optString("scope", "") != scope.orEmpty()) continue
                 val id = o.optString("id", "")
                 val title = o.optString("title", "")
                 if (id.isEmpty() || title.isEmpty()) continue
@@ -922,7 +924,7 @@ class ContinueWidget : AppWidgetProvider() {
             val data = HomeWidgetPlugin.getData(context)
             val size = sizeOf(context, appWidgetManager, appWidgetId)
             val options = readOptions(data, appWidgetId)
-            val books = orderedBooks(readBooks(data), options)
+            val books = orderedBooks(readBooks(context, data), options)
             val density = context.resources.displayMetrics.density
             val densityDpi = context.resources.displayMetrics.densityDpi
             val radiusDp = WidgetLook.cornerRadiusDp(context)
@@ -1255,7 +1257,7 @@ class ContinueWidget : AppWidgetProvider() {
         internal fun tick(context: Context, mgr: AppWidgetManager, id: Int) {
             val data = HomeWidgetPlugin.getData(context)
             val options = readOptions(data, id)
-            val books = orderedBooks(readBooks(data), options)
+            val books = orderedBooks(readBooks(context, data), options)
             val live = liveKey(data) ?: return
             val index = books.indexOfFirst { it.key == live }
             if (index < 0) return

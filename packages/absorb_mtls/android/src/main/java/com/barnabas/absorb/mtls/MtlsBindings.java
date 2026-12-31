@@ -66,7 +66,7 @@ public final class MtlsBindings {
         }
     }
 
-    // Selections and disk metadata are used only by the control executor.
+    // Selections are confined to the control executor. Workers also read disk metadata.
     static String addSelection(Object owner, HttpUrl origin, Binding binding) {
         expireSelections();
         String id = UUID.randomUUID().toString();
@@ -102,7 +102,7 @@ public final class MtlsBindings {
         return base.exists() || new File(base.getPath() + ".bak").exists();
     }
 
-    static Binding get(Context context, String slot) throws IOException, JSONException {
+    static synchronized Binding get(Context context, String slot) throws IOException, JSONException {
         try {
             String content = new String(file(context, slot).readFully(), StandardCharsets.UTF_8);
             JSONObject json = new JSONObject(content);
@@ -113,7 +113,7 @@ public final class MtlsBindings {
         }
     }
 
-    static void save(Context context, String slot, Binding binding) throws IOException, JSONException {
+    static synchronized void save(Context context, String slot, Binding binding) throws IOException, JSONException {
         AtomicFile atomic = file(context, slot);
         File dir = atomic.getBaseFile().getParentFile();
         if (dir == null || (!dir.isDirectory() && !dir.mkdirs())) {
@@ -138,7 +138,7 @@ public final class MtlsBindings {
         }
     }
 
-    static void remove(Context context, String slot) throws IOException {
+    static synchronized void remove(Context context, String slot) throws IOException {
         file(context, slot).delete();
         if (exists(context, slot)) throw new IOException("Could not remove client certificate settings");
     }

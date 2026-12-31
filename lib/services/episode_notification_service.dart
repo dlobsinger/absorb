@@ -595,11 +595,11 @@ Future<ApiService?> _buildApiService() async {
   if (remoteUrl == null || token == null) return null;
   final refreshToken = prefs.getString('refresh_token');
   final username = prefs.getString('username');
-  // This background job can enqueue work on a separate downloader transport.
-  // Leave protected accounts to the foreground API and player.
+  // A protected account uses its coherent saved session and the native
+  // KeyChain downloader, even from this short-lived notification isolate.
   if (!ServerBackend.loadActive(prefs).isBookOrbit &&
       (await ClientCertificate.forAccount(remoteUrl, username)?.isConfigured() ?? false)) {
-    return null;
+    return ApiService.fromPersistedSession(prefs);
   }
 
 

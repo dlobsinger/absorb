@@ -25,25 +25,55 @@ class AutoCertificateArtwork {
     String? localPath,
     required Future<ApiService?> Function() activeApi,
   }) async {
+    final file = await prepareFile(
+      api,
+      itemId,
+      width: 256,
+      updatedAt: updatedAt,
+      localPath: localPath,
+      activeApi: activeApi,
+    );
+    if (file == null) return null;
+    return Uri(
+      scheme: 'content',
+      host: '${ApiService.packageName}.covers',
+      pathSegments: [
+        'keychain',
+        api.clientCertificate!.cacheScope!,
+        file.uri.pathSegments.last,
+      ],
+    );
+  }
+
+  /// Android widgets read files directly and need a larger image than Auto.
+  /// Always derive the URL from the session, never from player metadata.
+  Future<File?> prepareFile(
+    ApiService api,
+    String itemId, {
+    required int width,
+    int? updatedAt,
+    String? localPath,
+    required Future<ApiService?> Function() activeApi,
+  }) async {
     final identity = api.clientCertificate;
     final scope = identity?.cacheScope;
     if (identity == null || scope == null) return null;
     final revision = identity.bindingRevision;
     final url = Uri.parse(
-      api.getCoverUrl(itemId, width: 256, updatedAt: updatedAt),
+      api.getCoverUrl(itemId, width: width, updatedAt: updatedAt),
     );
     if (!CoverArtworkCache.isAccountCover(api, url)) return null;
-    final key = sha256
-        .convert(utf8.encode(jsonEncode([scope, itemId, updatedAt, localPath])))
-        .toString();
-    final uri = Uri(
-      scheme: 'content',
-      host: '${ApiService.packageName}.covers',
-      pathSegments: ['keychain', scope, key],
-    );
+    // Keep existing Android Auto keys stable across upgrades.
+    final keyParts = [
+      scope,
+      itemId,
+      updatedAt,
+      localPath,
+      if (width != 256) width,
+    ];
+    final key = sha256.convert(utf8.encode(jsonEncode(keyParts))).toString();
     final cache = await getTemporaryDirectory();
     final destination = File('${cache.path}/auto_keychain/$scope/$key');
-    if (await destination.exists()) return uri;
 
     Future<bool> isCurrent() async {
       final current = await activeApi();
@@ -51,8 +81,9 @@ class AutoCertificateArtwork {
           identity.bindingRevision == revision;
     }
 
+    if (await destination.exists()) return destination;
     final pending = _requests[key];
-    if (pending != null) return await pending ? uri : null;
+    if (pending != null) return await pending ? destination : null;
     if (_requests.length >= 24) return null;
     final request = _tail.then((_) async {
       if (!await isCurrent()) return false;
@@ -101,7 +132,7 @@ class AutoCertificateArtwork {
     _requests[key] = request;
     _tail = request.then<void>((_) {}, onError: (Object _, StackTrace __) {});
     try {
-      return await request ? uri : null;
+      return await request ? destination : null;
     } finally {
       _requests.remove(key);
     }

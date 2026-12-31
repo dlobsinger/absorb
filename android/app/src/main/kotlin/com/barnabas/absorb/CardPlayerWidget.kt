@@ -241,7 +241,7 @@ class CardPlayerWidget : AppWidgetProvider() {
                 views.setViewVisibility(R.id.card_author, View.VISIBLE)
             }
 
-            val coverPath = try { widgetData.getString("widget_cover_path", null) } catch (_: ClassCastException) { null }
+            val coverPath = WidgetPrefs.coverPath(context, widgetData)
             val coverDp = if (size.wide) size.bigCoverDp else size.smallCoverDp
             val coverView = if (size.wide) R.id.card_cover_big else R.id.card_cover_small
             val cover = loadCover(coverPath, coverDp, coverRadiusDp(coverDp, look.expressive), density)

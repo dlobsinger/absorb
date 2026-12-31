@@ -119,8 +119,11 @@ class DownloadInfo {
 }
 
 class _PodcastDownloadIdentity {
-  _PodcastDownloadIdentity(this.certificate)
-      : _revision = certificate.bindingRevision;
+  _PodcastDownloadIdentity(this.certificate, {bool Function()? sessionIsCurrent})
+      : _revision = certificate.bindingRevision,
+        _sessionIsCurrent = sessionIsCurrent;
+
+  final bool Function()? _sessionIsCurrent;
 
   final ClientCertificate certificate;
   final int _revision;
@@ -130,7 +133,8 @@ class _PodcastDownloadIdentity {
   bool get current =>
       !invalidated &&
       certificate.bindingRevision == _revision &&
-      DownloadService.activeCertificateScope?.call() == certificate.cacheScope;
+      (_sessionIsCurrent?.call() ??
+          DownloadService.activeCertificateScope?.call() == certificate.cacheScope);
 
   void check() {
     if (!current) throw StateError('The download account or certificate changed');
@@ -164,6 +168,29 @@ class _QueuedDownload {
   });
 }
 
+/// The Dart side of a native podcast job. It only contains account
+/// identifiers and can be restored independently of background_downloader.
+class _DurablePodcast {
+  _DurablePodcast(this.id, this.certificateScope, this.accountScope, {DateTime? created})
+      : created = created ?? DateTime.now();
+
+  final String id;
+  final String certificateScope;
+  final String accountScope;
+  final DateTime created;
+
+  Map<String, String> toJson() => {
+    'id': id, 'certificateScope': certificateScope, 'accountScope': accountScope,
+    'created': created.toIso8601String(),
+  };
+
+  static _DurablePodcast? fromJson(Object? value) => value is Map
+      ? _DurablePodcast(value['id'] as String, value['certificateScope'] as String,
+          value['accountScope'] as String,
+          created: DateTime.tryParse(value['created'] as String? ?? ''))
+      : null;
+}
+
 /// An in-flight multi-file download. The static fields (persisted to
 /// SharedPreferences) carry everything needed to finalize the book even if the
 /// app is killed and relaunched while the OS finishes the transfer. The runtime
@@ -175,12 +202,13 @@ class _PendingBook {
   final String title;
   final String? author;
   final String? coverUrl;
-  final String? localCoverPath;
+  String? localCoverPath;
   final String? libraryId;
   final String bookDir;
   final int trackCount;
   final List<String> expectedPaths; // index-aligned final file paths
   final String? slimSessionJson;
+  final _DurablePodcast? durablePodcast;
   /// When set, this book downloads to internal storage first, then its files
   /// are moved into the user's SAF folder ([safTreeUri]) under [safSubfolder]
   /// (e.g. "Author/Title") on completion. Null for internal / iOS downloads.
@@ -237,6 +265,7 @@ class _PendingBook {
     this.localCoverPath,
     this.libraryId,
     this.slimSessionJson,
+    this.durablePodcast,
     this.safTreeUri,
     this.safSubfolder,
     this.narration = false,
@@ -268,6 +297,7 @@ class _PendingBook {
         'trackCount': trackCount,
         'expectedPaths': expectedPaths,
         'slimSessionJson': slimSessionJson,
+        if (durablePodcast != null) 'durablePodcast': durablePodcast!.toJson(),
         if (safTreeUri != null) 'safTreeUri': safTreeUri,
         if (safSubfolder != null) 'safSubfolder': safSubfolder,
         if (narration) 'narration': true,
@@ -290,6 +320,7 @@ class _PendingBook {
                 .toList() ??
             const [],
         slimSessionJson: j['slimSessionJson'] as String?,
+        durablePodcast: _DurablePodcast.fromJson(j['durablePodcast']),
         safTreeUri: j['safTreeUri'] as String?,
         safSubfolder: j['safSubfolder'] as String?,
         narration: j['narration'] == true,
@@ -388,10 +419,14 @@ class DownloadService extends ChangeNotifier {
   /// immediately ("FGS (dataSync) timed out"), leaving the task stuck at 0%.
   static bool backgroundIsolateMode = false;
 
-  /// Live session only. Background notification isolates cannot start
-  /// certificate-protected transfers.
+  /// The account bound to the live Flutter session, used by ordinary
+  /// in-app download requests. WorkManager validates persisted credentials.
   static String? Function()? activeCertificateScope;
   final _certificateDownloads = <String, _PodcastDownloadIdentity>{};
+  final _startingPodcastJobs = <String>{};
+  static const _podcastPendingPrefix = 'mtls_podcast_pending_';
+  Timer? _podcastPoll;
+  bool _checkingPodcastJobs = false;
 
   void invalidateStaleCertificateDownloads() {
     for (final job in _certificateDownloads.values) {
@@ -403,6 +438,12 @@ class DownloadService extends ChangeNotifier {
       _downloads.remove(job.itemId);
     }
     if (stale.isNotEmpty) notifyListeners();
+    for (final p in _pending.values.toList()) {
+      final job = p.durablePodcast;
+      if (job != null && activeCertificateScope?.call() != job.certificateScope) {
+        cancelDownload(p.itemId);
+      }
+    }
   }
 
   final Map<String, DownloadInfo> _downloads = {};
@@ -1409,7 +1450,7 @@ class DownloadService extends ChangeNotifier {
     }
 
     // Re-save to persist any metadata extracted from sessionData
-    if (_downloads.isNotEmpty) await _save();
+    if (_downloads.isNotEmpty && !backgroundIsolateMode) await _save();
 
     // Wire up native background downloads: configure the grouped notification,
     // start tracking tasks (so they persist across launches), listen for
@@ -1419,15 +1460,17 @@ class DownloadService extends ChangeNotifier {
     _updatesSub ??= FileDownloader().updates.listen(_onTaskUpdate);
     await FileDownloader().trackTasks();
     await _loadPending();
+    await _loadDurablePodcasts();
     await _loadAutoDownloadBlocks();
     await _rehydratePending();
     await FileDownloader().resumeFromBackground();
     _startReconciler();
+    _schedulePodcastPoll();
 
     notifyListeners();
 
     // Validate files and clean up orphans in background after startup
-    _validateDownloads();
+    if (!backgroundIsolateMode) unawaited(_validateDownloads());
   }
 
   void _startReconciler() {
@@ -1444,6 +1487,10 @@ class DownloadService extends ChangeNotifier {
   ///    fail it so the queue can move on. Healthy or wifi-waiting downloads keep
   ///    emitting updates, so their lastUpdate stays fresh and they're left be.
   Future<void> _reconcilePending() async {
+    if (AppPlatform.isAndroid && !backgroundIsolateMode) {
+      await _loadDurablePodcasts(reload: true);
+      _schedulePodcastPoll();
+    }
     if (_pending.isEmpty) return;
     List<TaskRecord> records;
     try {
@@ -1460,7 +1507,7 @@ class DownloadService extends ChangeNotifier {
     }
     for (final itemId in _pending.keys.toList()) {
       final p = _pending[itemId];
-      if (p == null || p.finalizing || _certificateDownloads.containsKey(itemId)) continue;
+      if (p == null || p.finalizing || p.durablePodcast != null || _certificateDownloads.containsKey(itemId)) continue;
       final statuses = byItem[itemId];
       if (statuses != null && statuses.length >= p.trackCount) {
         statuses.forEach((i, s) => p.trackStatus[i] = s);
@@ -2033,11 +2080,15 @@ class DownloadService extends ChangeNotifier {
         map[entry.key] = entry.value.toJson();
       }
     }
-    await prefs.setString('downloads', jsonEncode(map));
-    await prefs.setString('kept_ebooks', jsonEncode({
-      for (final e in _keptEbooks.entries) e.key: e.value.toJson(),
-    }));
-    await prefs.setString('download_origins', jsonEncode(_origins));
+    // Publish the catalog last so a newly visible download always has its
+    // origin recorded, even when Android stops the app between writes.
+    if (!await prefs.setString('download_origins', jsonEncode(_origins)) ||
+        !await prefs.setString('kept_ebooks', jsonEncode({
+          for (final e in _keptEbooks.entries) e.key: e.value.toJson(),
+        })) ||
+        !await prefs.setString('downloads', jsonEncode(map))) {
+      throw StateError('Could not save the download catalog');
+    }
   }
 
   List<String>? getLocalPaths(String itemId) {
@@ -2227,9 +2278,25 @@ class DownloadService extends ChangeNotifier {
     String? episodeId,
     String? libraryId,
   }) async {
-    if (await api.usesClientCertificate) return;
+    _PodcastDownloadIdentity? identity;
+    if (await api.usesClientCertificate) {
+      final certificate = api.clientCertificate;
+      if (certificate == null || episodeId == null ||
+          !_safeMediaSegment(itemId) || !_safeMediaSegment(episodeId)) return;
+      final prefs = await SharedPreferences.getInstance();
+      if ((await ApiService.fromPersistedSession(prefs))?.clientCertificate?.cacheScope != certificate.cacheScope) {
+        return;
+      }
+      final account = prefs.getString('active_account_scope');
+      if (account == null || account.isEmpty) return;
+      identity = _PodcastDownloadIdentity(certificate, sessionIsCurrent: () =>
+          prefs.getString('active_account_scope') == account &&
+          (prefs.getString('token')?.isNotEmpty ?? false));
+    }
     await init();
 
+    if (identity != null) await _loadDurablePodcasts(reload: true);
+    if (identity != null && _autoDownloadBlocked.contains(itemId)) return;
     if (_activeDownloadIds.contains(itemId)) return;
     if (isDownloaded(itemId)) return;
     if (_queue.any((q) => q.itemId == itemId)) return;
@@ -2248,6 +2315,7 @@ class DownloadService extends ChangeNotifier {
       coverUrl: coverUrl,
       episodeId: episodeId,
       libraryId: libraryId,
+      identity: identity,
     );
   }
 
@@ -2509,6 +2577,17 @@ class DownloadService extends ChangeNotifier {
         throw StateError('Invalid episode download filenames');
       }
       final usesSessionLinks = files.any((f) => _isSessionLink(f.url));
+      if (identity != null && backgroundIsolateMode && usesSessionLinks) {
+        throw StateError('Temporary play sessions require Absorb to stay open');
+      }
+      final durable = identity == null || usesSessionLinks ? null : _DurablePodcast(
+        newClientCertificateRequestId(),
+        identity.certificate.cacheScope!,
+        (await SharedPreferences.getInstance()).getString('active_account_scope') ?? '',
+      );
+      if (durable != null && durable.accountScope.isEmpty) {
+        throw StateError('There is no saved account for this download');
+      }
       if (usesSessionLinks) {
         _linkSessions[itemId] = (api: api, sessionId: sessionId!);
         debugPrint('[Download] No permanent file links for "$title", downloading '
@@ -2542,7 +2621,7 @@ class DownloadService extends ChangeNotifier {
         bookDir = Directory('$basePath/$nestedName');
       } else {
         final appDir = await getApplicationDocumentsDirectory();
-        relDir = 'downloads/$nestedName';
+        relDir = durable == null ? 'downloads/$nestedName' : 'downloads/.mtls/${durable.id}';
         bookDir = Directory('${appDir.path}/$relDir');
       }
       if (!bookDir.existsSync()) bookDir.createSync(recursive: true);
@@ -2551,7 +2630,9 @@ class DownloadService extends ChangeNotifier {
 
       final localCoverPath = identity == null
           ? await _cacheCover(api, itemId, coverUrl)
-          : await _cacheCertificateCover(api, itemId, apiItemId, identity);
+          : backgroundIsolateMode
+              ? null
+              : await _cacheCertificateCover(api, itemId, apiItemId, identity);
       identity?.check();
 
       // Keep a trimmed libraryItem in the persisted session: metadata, chapters
@@ -2561,6 +2642,12 @@ class DownloadService extends ChangeNotifier {
       // audiobooks-only libraries where every ebook is supplementary and
       // media.ebookFile is never set.
       final slimSession = Map<String, dynamic>.from(sessionData);
+      if (durable != null) {
+        slimSession['audioTracks'] = [
+          for (final track in audioTracks)
+            Map<String, dynamic>.from(track as Map)..remove('contentUrl'),
+        ];
+      }
       final fullItem = sessionData['libraryItem'] as Map<String, dynamic>?;
       if (fullItem == null) {
         slimSession.remove('libraryItem');
@@ -2601,17 +2688,39 @@ class DownloadService extends ChangeNotifier {
         episodeId: episodeId,
         title: title,
         author: author,
-        coverUrl: coverUrl,
+        coverUrl: durable == null ? coverUrl : null,
         localCoverPath: localCoverPath,
         libraryId: libraryId,
         bookDir: bookDirRef,
         trackCount: files.length,
         expectedPaths: expectedPaths,
         slimSessionJson: jsonEncode(slimSession),
+        durablePodcast: durable,
         safTreeUri: useSaf ? _customDownloadUri : null,
         safSubfolder: useSaf ? nestedName : null,
       );
       _pending[itemId] = pending;
+      if (durable != null && identity != null) {
+        _startingPodcastJobs.add(durable.id);
+        try {
+          final prefs = await SharedPreferences.getInstance();
+          if (!await prefs.setString('$_podcastPendingPrefix${durable.id}', jsonEncode(pending.toJson()))) {
+            throw StateError('Could not save the Android download');
+          }
+          identity.check();
+          if (pending.cancelled) throw StateError('Download canceled');
+          await identity.certificate.enqueuePodcastDownload(
+            durable.id,
+            [for (final f in files) f.url.split('?').first],
+            wifiOnly: wifiOnly,
+          );
+          if (pending.cancelled) throw StateError('Download canceled');
+        } finally {
+          _startingPodcastJobs.remove(durable.id);
+        }
+        _schedulePodcastPoll();
+        return;
+      }
       if (identity != null) {
         await _downloadWithCertificate(pending, api, identity, files.map((f) => f.url));
         return;
@@ -2690,6 +2799,12 @@ class DownloadService extends ChangeNotifier {
       }
       debugPrint('[Download] Enqueued ${files.length} task(s) for "$title"');
     } catch (e) {
+      if (e is PlatformException && e.code == 'podcast_duplicate') {
+        await _handleCanceled(itemId, bookDirRef: bookDirRef);
+        await _loadDurablePodcasts(reload: true);
+        _schedulePodcastPoll();
+        return;
+      }
       if (identity != null && _cancelledIds.contains(itemId)) {
         await _handleCanceled(itemId, bookDirRef: bookDirRef);
         return;
@@ -3188,7 +3303,7 @@ class DownloadService extends ChangeNotifier {
     final itemId = meta.$1;
     final i = meta.$2;
     final p = _pending[itemId];
-    if (p == null || _certificateDownloads.containsKey(itemId)) return;
+    if (p == null || p.durablePodcast != null || _certificateDownloads.containsKey(itemId)) return;
     p.lastUpdate = DateTime.now();
 
     if (update is TaskProgressUpdate) {
@@ -3286,7 +3401,7 @@ class DownloadService extends ChangeNotifier {
     final now = DateTime.now();
     if (now.difference(p.lastUi).inMilliseconds < 250) return;
     p.lastUi = now;
-    if (!_certificateDownloads.containsKey(itemId)) {
+    if (p.durablePodcast == null && !_certificateDownloads.containsKey(itemId)) {
       unawaited(_updateBookNotification(itemId, p, now));
     }
     _downloads[itemId] = DownloadInfo(
@@ -3498,6 +3613,7 @@ class DownloadService extends ChangeNotifier {
       libraryId: p.libraryId,
     );
     await _save();
+    await _forgetDurablePodcast(p);
     _activeDownloadIds.remove(itemId);
     _pending.remove(itemId);
     await _persistPending();
@@ -3538,7 +3654,7 @@ class DownloadService extends ChangeNotifier {
     final c = coverUrl ?? p?.coverUrl;
     final dir = bookDirRef ?? p?.bookDir;
 
-    if (p != null && !_certificateDownloads.containsKey(itemId)) {
+    if (p != null && p.durablePodcast == null && !_certificateDownloads.containsKey(itemId)) {
       await _cancelSiblings(itemId, p, force: true);
     }
     // Stall/zombie fails have no errored task, so the canceled siblings end
@@ -3557,6 +3673,7 @@ class DownloadService extends ChangeNotifier {
       author: a,
       coverUrl: c,
     );
+    await _forgetDurablePodcast(p);
     _activeDownloadIds.remove(itemId);
     _pending.remove(itemId);
     await _persistPending();
@@ -3603,6 +3720,7 @@ class DownloadService extends ChangeNotifier {
     // canceled - dismiss it.
     if ((p?.trackCount ?? 0) > 1) _dismissGroupNotification(itemId);
     await _cleanupBookDir(p?.bookDir ?? bookDirRef, itemId);
+    await _forgetDurablePodcast(p);
     _downloads.remove(itemId);
     _activeDownloadIds.remove(itemId);
     _pending.remove(itemId);
@@ -3834,7 +3952,8 @@ class DownloadService extends ChangeNotifier {
 
   Future<void> _persistPending() async {
     final prefs = await SharedPreferences.getInstance();
-    final persisted = _pending.entries.where((e) => !_certificateDownloads.containsKey(e.key));
+    final persisted = _pending.entries.where((e) =>
+        e.value.durablePodcast == null && !_certificateDownloads.containsKey(e.key));
     if (persisted.isEmpty) {
       await prefs.remove('pending_downloads');
       return;
@@ -3865,6 +3984,152 @@ class DownloadService extends ChangeNotifier {
       }
     } catch (e) {
       debugPrint('[Download] loadPending error: $e');
+    }
+  }
+
+  Future<void> _forgetDurablePodcast(_PendingBook? pending) async {
+    final job = pending?.durablePodcast;
+    if (job == null) return;
+    try {
+      await ClientCertificate.cancelPodcastDownload(job.id);
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove('$_podcastPendingPrefix${job.id}');
+    } on PlatformException catch (_) {
+      // The saved record also lets the next app launch retry cleanup.
+    }
+  }
+
+  Future<void> _loadDurablePodcasts({bool reload = false}) async {
+    if (!AppPlatform.isAndroid) return;
+    final prefs = await SharedPreferences.getInstance();
+    if (reload) await prefs.reload();
+    var changed = false;
+    for (final key in prefs.getKeys().where((k) => k.startsWith(_podcastPendingPrefix))) {
+      try {
+        final pending = _PendingBook.fromJson(
+          jsonDecode(prefs.getString(key)!) as Map<String, dynamic>,
+        );
+        final job = pending.durablePodcast;
+        if (job == null || _pending.containsKey(pending.itemId)) continue;
+        if (isDownloaded(pending.itemId)) {
+          if (!backgroundIsolateMode) {
+            if (_origins[pending.itemId] != job.accountScope) {
+              _origins[pending.itemId] = job.accountScope;
+              await _save();
+            }
+            await _forgetDurablePodcast(pending);
+          }
+          continue;
+        }
+        _pending[pending.itemId] = pending;
+        _activeDownloadIds.add(pending.itemId);
+        _origins[pending.itemId] = job.accountScope;
+        _downloads[pending.itemId] = DownloadInfo(
+          itemId: pending.itemId, title: pending.title, author: pending.author,
+          libraryId: pending.libraryId, status: DownloadStatus.downloading,
+        );
+        changed = true;
+      } catch (_) {
+        debugPrint('[Download] Could not restore an Android podcast job');
+      }
+    }
+    if (changed) notifyListeners();
+  }
+
+  void _schedulePodcastPoll() {
+    if (backgroundIsolateMode || _podcastPoll != null || _checkingPodcastJobs ||
+        !_pending.values.any((p) => p.durablePodcast != null && !p.cancelled)) return;
+    _podcastPoll = Timer(const Duration(seconds: 2), () {
+      _podcastPoll = null;
+      unawaited(_checkDurablePodcasts());
+    });
+  }
+
+  Future<void> _checkDurablePodcasts() async {
+    if (_checkingPodcastJobs) return;
+    _checkingPodcastJobs = true;
+    try {
+      final pendingJobs = _pending.values.where((p) => p.durablePodcast != null).toList();
+      for (final pending in pendingJobs) {
+        final job = pending.durablePodcast!;
+        if (pending.cancelled || pending.finalizing || _startingPodcastJobs.contains(job.id)) continue;
+        try {
+          final status = await ClientCertificate.podcastDownloadStatus(job.id);
+          if (pending.cancelled || !identical(_pending[pending.itemId], pending)) continue;
+          switch (status.state) {
+            case 'complete':
+              await _publishDurablePodcast(pending, status.paths);
+            case 'failed':
+              await _failBook(pending.itemId, cause: 'Android podcast download interrupted');
+            case 'missing':
+              // A different Flutter engine may have saved the UI record
+              // just before registering the work with Android.
+              if (DateTime.now().difference(job.created) >= const Duration(seconds: 30)) {
+                await _failBook(pending.itemId, cause: 'Android podcast download interrupted');
+              }
+            case 'pending':
+              final progress = status.progress.clamp(0.0, 1.0);
+              if (progress != pending.overallProgress) {
+                for (var i = 0; i < pending.trackCount; i++) {
+                  pending.trackProgress[i] = progress;
+                }
+                _emitBookProgress(pending.itemId, pending);
+              }
+          }
+        } on PlatformException catch (_) {
+          // The native control executor can be temporarily unavailable.
+        }
+      }
+    } finally {
+      _checkingPodcastJobs = false;
+      _schedulePodcastPoll();
+    }
+  }
+
+  Future<void> _publishDurablePodcast(_PendingBook pending, List<String> files) async {
+    final job = pending.durablePodcast!;
+    pending.finalizing = true;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final api = await ApiService.fromPersistedSession(prefs);
+      if (api == null) {
+        if ((await ClientCertificate.podcastDownloadStatus(job.id)).state == 'pending') {
+          pending.finalizing = false;
+          return;
+        }
+        throw StateError('The download account is unavailable');
+      }
+      if (api.clientCertificate?.cacheScope != job.certificateScope ||
+          prefs.getString('active_account_scope') != job.accountScope ||
+          files.length != pending.trackCount || files.isEmpty) {
+        throw StateError('The download account changed or the file is missing');
+      }
+      await Directory(pending.bookDir).create(recursive: true);
+      for (var i = 0; i < files.length; i++) {
+        final destination = pending.expectedPaths[i];
+        final part = await File(files[i]).copy('$destination.absorb-part');
+        await part.rename(destination);
+      }
+      if (pending.localCoverPath == null && !backgroundIsolateMode) {
+        final currentApi = api;
+        final identity = _PodcastDownloadIdentity(currentApi.clientCertificate!);
+        if (identity.current) {
+          pending.localCoverPath = await _cacheCertificateCover(
+            currentApi, pending.itemId, pending.apiItemId, identity,
+          );
+        }
+      }
+      final state = (await ClientCertificate.podcastDownloadStatus(job.id)).state;
+      if (state == 'pending') {
+        pending.finalizing = false;
+        return;
+      }
+      if (state != 'complete') throw StateError('The download authorization changed');
+      _origins[pending.itemId] = job.accountScope;
+      await _finalizeSuccess(pending.itemId);
+    } catch (error) {
+      pending.finalizing = false;
+      await _failBook(pending.itemId, cause: error);
     }
   }
 
@@ -3903,7 +4168,7 @@ class DownloadService extends ChangeNotifier {
       final meta = _decodeMeta(r.task.metaData);
       if (meta == null) continue;
       final p = _pending[meta.$1];
-      if (p == null) continue;
+      if (p == null || p.durablePodcast != null) continue;
       final i = meta.$2;
       p.trackStatus[i] = r.status;
       p.trackProgress[i] = r.status == TaskStatus.complete
@@ -3914,6 +4179,7 @@ class DownloadService extends ChangeNotifier {
 
     for (final itemId in _pending.keys.toList()) {
       final p = _pending[itemId]!;
+      if (p.durablePodcast != null) continue;
       bool allComplete = p.trackCount > 0;
       bool allTerminal = true;
       for (int i = 0; i < p.trackCount; i++) {
@@ -4052,6 +4318,17 @@ class DownloadService extends ChangeNotifier {
 
     final p = _pending[itemId];
     final identity = _certificateDownloads[itemId];
+    if (p?.durablePodcast case final job?) {
+      if (p!.finalizing || p.cancelled) return;
+      p.cancelled = true;
+      identity?.cancel();
+      if (!_startingPodcastJobs.contains(job.id)) {
+        unawaited(_handleCanceled(itemId));
+      }
+      _downloads.remove(itemId);
+      notifyListeners();
+      return;
+    }
     if (identity != null) {
       if (p?.finalizing == true) return;
       identity.cancel();

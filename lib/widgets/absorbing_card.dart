@@ -48,6 +48,7 @@ import '../main.dart'
 import '../utils/app_platform.dart';
 import '../utils/desktop_workspace.dart';
 import 'stable_cached_network_image.dart';
+import 'player_cover_image.dart';
 import 'book_detail_sheet.dart';
 import 'book_details_card.dart';
 import 'episode_detail_sheet.dart';
@@ -1008,6 +1009,18 @@ class AbsorbingCardState extends State<AbsorbingCard>
     setState(() {});
   }
 
+  Widget _networkCover(BuildContext context, String url, String identity, Map<String, String> headers) {
+    final certificate = context.read<AuthProvider>().apiService?.clientCertificate;
+    final provider = CachedNetworkImageProvider(url, headers: headers, cacheKey: identity);
+    return PlayerCoverImage(
+      key: ValueKey((identity, certificate?.cacheScope, certificate?.bindingRevision)),
+      provider: provider,
+      fit: _rectangleCovers ? BoxFit.cover : BoxFit.contain,
+      placeholder: CoverPlaceholder(title: _title, author: _author),
+      onLoaded: () => _onCoverLoaded(provider, identity),
+    );
+  }
+
   void _onCoverLoaded(ImageProvider provider, String coverIdentity) {
     if (_currentCoverIdentity() != coverIdentity) return;
     _pickCoverPaletteColor(provider, coverIdentity);
@@ -1835,15 +1848,7 @@ class AbsorbingCardState extends State<AbsorbingCard>
                                             gaplessPlayback: true,
                                             errorBuilder: (_, __, ___) => CoverPlaceholder(title: _title, author: _author)))
                                         : BlurPaddedCover(blurChild: softCover(coverUrl, headers: mediaHeaders, cacheKey: coverIdentity),
-                                            enabled: !_rectangleCovers, child: StableCachedNetworkImage(imageUrl: coverUrl, cacheKey: coverIdentity,
-                                              fit: _rectangleCovers ? BoxFit.cover : BoxFit.contain,
-                                              httpHeaders: mediaHeaders,
-                                              imageBuilder: (_, provider) {
-                                                _onCoverLoaded(provider, coverIdentity);
-                                                return Image(image: provider, fit: _rectangleCovers ? BoxFit.cover : BoxFit.contain);
-                                              },
-                                              placeholder: (_, __) => CoverPlaceholder(title: _title, author: _author),
-                                              errorWidget: (_, __, ___) => CoverPlaceholder(title: _title, author: _author)))
+                                            enabled: !_rectangleCovers, child: _networkCover(context, coverUrl, coverIdentity, mediaHeaders))
                                     : CoverPlaceholder(title: _title, author: _author)),
                                                 // Casting overlay
                                 if (isCastingThis) ...[

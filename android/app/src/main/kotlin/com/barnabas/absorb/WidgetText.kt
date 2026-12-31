@@ -2,6 +2,7 @@ package com.barnabas.absorb
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.barnabas.absorb.mtls.MtlsBindings
 import es.antonborri.home_widget.HomeWidgetPlugin
 import org.json.JSONArray
 import org.json.JSONObject
@@ -45,6 +46,18 @@ internal object WidgetText {
 }
 
 internal object WidgetPrefs {
+    // The launcher can redraw a widget while Flutter is dead. A protected
+    // cover and its account and episode are persisted in one JSON value.
+    fun coverPath(context: Context, data: SharedPreferences): String? {
+        val raw = string(data, "widget_cover_path") ?: return null
+        val active = MtlsBindings.activeArtworkScope(context)
+        if (!raw.startsWith("{")) return raw.takeIf { active == null && it.isNotEmpty() }
+        val record = try { JSONObject(raw) } catch (_: Exception) { return null }
+        if (active == null || record.optString("scope") != active ||
+            record.optString("item") != string(data, "widget_np_item")) return null
+        return record.optString("path").takeIf { it.isNotEmpty() }
+    }
+
     fun string(data: SharedPreferences, key: String): String? = try {
         data.getString(key, null)
     } catch (_: ClassCastException) {

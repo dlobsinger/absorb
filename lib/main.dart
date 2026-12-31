@@ -448,7 +448,12 @@ void main(List<String> args) async {
           CoverArtworkCache.install(() => auth.apiService);
           DownloadService.activeCertificateScope =
               () => auth.apiService?.clientCertificate?.cacheScope;
-          auth.addListener(DownloadService().invalidateStaleCertificateDownloads);
+          auth.addListener(() {
+            if (!auth.isLoading) {
+              DownloadService().invalidateStaleCertificateDownloads();
+              HomeWidgetService().invalidateProtectedArtwork();
+            }
+          });
           return auth;
         }),
         ChangeNotifierProxyProvider<AuthProvider, LibraryProvider>(

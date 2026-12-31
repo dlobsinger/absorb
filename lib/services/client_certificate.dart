@@ -125,6 +125,34 @@ class ClientCertificate {
     _bindingChanged();
   }
 
+  /// Hands an Audiobookshelf episode's permanent, token-free media links
+  /// to Android's durable worker. The worker resolves the current session.
+  Future<void> enqueuePodcastDownload(
+    String jobId,
+    List<String> urls, {
+    required bool wifiOnly,
+  }) => _channel.invokeMethod<void>('enqueuePodcast', {
+    ..._arguments,
+    'jobId': jobId,
+    'urls': urls,
+    'wifiOnly': wifiOnly,
+  });
+
+  static Future<({String state, double progress, List<String> paths})>
+      podcastDownloadStatus(String jobId) async {
+    final result = await _channel.invokeMapMethod<String, Object?>(
+      'getPodcast', {'jobId': jobId},
+    );
+    return (
+      state: result?['state'] as String? ?? 'missing',
+      progress: (result?['progress'] as num?)?.toDouble() ?? 0,
+      paths: (result?['paths'] as List<Object?>?)?.cast<String>() ?? const [],
+    );
+  }
+
+  static Future<void> cancelPodcastDownload(String jobId) =>
+      _channel.invokeMethod<void>('cancelPodcast', {'jobId': jobId});
+
   /// Creates an authenticated request whose body is pulled in bounded chunks.
   /// The caller must consume [ClientCertificateResponse.body] or close it.
   Future<ClientCertificateResponse> open(

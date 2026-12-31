@@ -147,15 +147,21 @@ sign-in, API requests, direct audio, and cover art in the library, detail
 views, player, and Android Auto. Android Auto reads local copies prepared
 by Absorb and may show a placeholder while those copies are loading.
 
-Podcast episodes can be downloaded over the same connection and played
-offline after the download completes. Keep Absorb running until the download
-finishes. If Android stops the app during a transfer, start the download
-again. Wi-Fi-only downloads stop if the Wi-Fi connection is lost.
+Android can continue Audiobookshelf podcast downloads in the background
+and resume them after stopping the app process. The server must offer a
+permanent episode file URL with a positive Content-Length. Absorb resumes
+at the saved byte position when the server supplies a matching strong ETag
+and supports byte ranges. Otherwise it starts the file again. Already queued
+Wi-Fi-only jobs wait for Wi-Fi. Open Absorb to make finished downloads
+available in the library. If Android force-stops Absorb or your server
+session expires, reopen the app. Retry the download if Android has already
+exhausted its attempts.
 
-New audiobook downloads, background podcast download jobs, live WebSocket
-updates, browser sign-in, HLS transcoding, Cast, Wear, multipart uploads,
-home widget artwork, and some admin previews require separate support.
-iOS and other platforms use their existing connection paths.
+Now Playing and Continue home widgets use saved episode artwork when
+available and the same Android certificate to fetch protected covers.
+New audiobook downloads, live WebSocket updates, browser sign-in, HLS
+transcoding, Cast, Wear, multipart uploads, and some admin previews
+require separate support. iOS and other platforms use their existing paths.
 
 ## Android Auto
 

@@ -20,6 +20,7 @@ import '../screens/widget_settings_screen.dart';
 
 import 'audio_player_service.dart';
 import 'api_service.dart';
+import 'auto_certificate_artwork.dart';
 import 'bookorbit_media_proxy.dart';
 import 'server_backend.dart';
 import 'download_service.dart';
@@ -1310,7 +1311,7 @@ class HomeWidgetService {
     final coverPath = await HomeWidget.getWidgetData<String>(
       'widget_cover_path',
     );
-    if (coverPath != null) {
+    if (AppPlatform.isIOS && coverPath != null) {
       await HomeWidget.saveWidgetData<String>('np_cover_path', coverPath);
     }
     // GH #298: iOS native now-playing (AbsorbPlayerCore) reads these — feed it
@@ -1770,28 +1771,151 @@ class HomeWidgetService {
   /// before handing anything to RemoteViews.
   static const int _widgetCoverWidth = 1000;
 
+  int _artworkGeneration = 0;
+  String? _artworkAccount;
+
+  /// Called when the signed-in session changes. Invalidate pending writes
+  /// synchronously, including a switch away and back to the same account.
+  void invalidateProtectedArtwork() {
+    if (!AppPlatform.isAndroid) return;
+    final active = DownloadService.activeCertificateScope?.call();
+    if (_artworkGeneration != 0 && _artworkAccount == active) return;
+    final first = _artworkGeneration == 0;
+    _artworkAccount = active;
+    final generation = ++_artworkGeneration;
+    _lastCoverItemId = null;
+    _booksSig = null;
+    _bookCovers.clear();
+    unawaited(_clearStaleArtwork(generation, active, first));
+  }
+
+  @visibleForTesting
+  static bool staleWidgetArtwork(String? raw, String? active) {
+    if (raw == null || raw.isEmpty) return false;
+    if (!raw.startsWith('{') && !raw.startsWith('[')) return false;
+    try {
+      final value = jsonDecode(raw);
+      final records = value is List ? value : [value];
+      return records.any((record) => record is Map &&
+          record.containsKey('scope') && record['scope'] != active);
+    } catch (_) {
+      return true;
+    }
+  }
+
+  Future<void> _clearStaleArtwork(int generation, String? active, bool first) async {
+    try {
+      var changed = false;
+      for (final key in ['widget_cover_path', 'widget_books']) {
+        final raw = await HomeWidget.getWidgetData<String>(key);
+        if (generation != _artworkGeneration) return;
+        if (!staleWidgetArtwork(raw, active)) continue;
+        await HomeWidget.saveWidgetData<String>(key, key == 'widget_books' ? '[]' : '');
+        changed = true;
+      }
+      if (generation != _artworkGeneration) return;
+      if (changed || !first) await _updateAllWidgets();
+      if (_initialized && generation == _artworkGeneration) {
+        _scheduleUpdate();
+        _scheduleBooksWrite();
+      }
+    } catch (_) {
+      debugPrint('[WidgetDebug] Could not refresh widget artwork');
+    }
+  }
+
+  bool _matchesArtworkAccount(ApiService? api, int generation) =>
+      !AppPlatform.isAndroid ||
+      (generation == _artworkGeneration &&
+          (DownloadService.activeCertificateScope == null ||
+              DownloadService.activeCertificateScope!() == api?.clientCertificate?.cacheScope));
+
+  static Future<ApiService?> _activeWidgetApi() async {
+    final context = rootNavigatorKey.currentContext;
+    if (context == null) return AndroidAutoService().getApi();
+    return Provider.of<AuthProvider>(context, listen: false).apiService;
+  }
+
+  /// Downloaded episodes keep their artwork under the episode key. Protected
+  /// remote artwork uses only the show's endpoint and never falls through to
+  /// the ordinary widget cache, which is shared across accounts.
+  @visibleForTesting
+  static Future<String?> resolveWidgetCover({
+    required ApiService? api,
+    required String itemId,
+    required String? episodeId,
+    required int version,
+    required DownloadService downloads,
+    required Future<String?> Function() ordinary,
+    Future<ApiService?> Function() activeApi = _activeWidgetApi,
+  }) async {
+    final identity = api?.clientCertificate;
+    final revision = identity?.bindingRevision;
+    final protected = identity != null && await identity.isConfigured();
+    Future<bool> stillCurrent() async {
+      if (!protected) return true;
+      final current = await activeApi();
+      return identity.cacheScope != null &&
+          current?.clientCertificate?.cacheScope == identity.cacheScope &&
+          identity.bindingRevision == revision;
+    }
+    for (final key in [
+      if (episodeId != null && episodeId.isNotEmpty) '$itemId-$episodeId',
+      itemId,
+    ]) {
+      if (!downloads.isDownloaded(key) ||
+          (protected && !downloads.isOwnDownload(key))) continue;
+      final path = await downloads.getLocalCoverPath(key);
+      if (path != null && File(path).existsSync()) {
+        if (!protected && path.endsWith('/cover_keychain.jpg')) continue;
+        return await stillCurrent() ? path : null;
+      }
+    }
+    if (!protected) return ordinary();
+    if (identity.bindingRevision != revision) return null;
+    final file = await AutoCertificateArtwork.instance.prepareFile(
+      api!,
+      itemId,
+      width: _widgetCoverWidth,
+      updatedAt: version > 0 ? version : null,
+      activeApi: activeApi,
+    );
+    return file != null && await stillCurrent() ? file.path : null;
+  }
+
   Future<void> _updateCoverArt(String itemId) async {
     final player = AudioPlayerService();
     var coverUrl = player.currentCoverUrl;
     // BookOrbit has a picture for each cover shape, and the player's own
     // address keeps the shape the book started with.
     final api = player.currentApi;
-    final shaped = api != null && coverUrl != null && BookOrbitMediaProxy.instance.owns(coverUrl);
+    final generation = _artworkGeneration;
+    if (!_matchesArtworkAccount(api, generation)) return;
+    final shaped = api != null && api.isBookOrbit && coverUrl != null && BookOrbitMediaProxy.instance.owns(coverUrl);
     if (shaped) coverUrl = api.getCoverUrl(itemId);
     // The version moves when the cover is replaced on the server.
-    final cacheKey = '$itemId|$coverUrl|${_coverVersion(itemId)}';
-    if (_lastCoverItemId == cacheKey) {
-      debugPrint('[WidgetDebug] cover unchanged, skipping (key=$cacheKey)');
-      return;
-    }
+    final account = UserAccountService().activeScopeKey;
+    final episodeId = player.currentEpisodeId;
+    final identity = api?.clientCertificate;
+    final revision = identity?.bindingRevision;
+    final version = _coverVersion(itemId);
+    final cacheKey = jsonEncode([
+      account, identity?.cacheScope, revision, itemId, episodeId, coverUrl, version,
+    ]);
+    if (_lastCoverItemId == cacheKey) return;
     _lastCoverItemId = cacheKey;
 
     String? coverPath;
+    String? protectedScope;
     String source = 'none';
     var sharedName = '$itemId.jpg';
     var fetched = false;
 
     try {
+      if (identity != null && await identity.isConfigured()) {
+        protectedScope = identity.cacheScope;
+        if (protectedScope == null) return;
+      }
       // A cover picked on this device wins. Then the server's on BookOrbit,
       // so the widget shows the shape the app does, then a downloaded one.
       final overrides = MetadataOverrideService();
@@ -1805,19 +1929,20 @@ class HomeWidgetService {
           coverPath = await _fetchWidgetCover(itemId, coverUrl!);
           fetched = coverPath != null;
         }
-        if (coverPath == null && downloadService.isDownloaded(itemId)) {
-          coverPath = await downloadService.getLocalCoverPath(itemId);
-          source = 'download';
-        }
-        if (coverPath == null && !shaped && coverUrl != null && coverUrl.isNotEmpty) {
-          coverPath = await _fetchWidgetCover(itemId, coverUrl);
-          fetched = coverPath != null;
-        }
-        if (fetched) {
-          source = 'network';
-        } else if (coverPath == null) {
-          source = 'network_failed';
-        }
+        coverPath ??= await resolveWidgetCover(
+          api: api,
+          itemId: itemId,
+          episodeId: episodeId,
+          version: version,
+          downloads: downloadService,
+          ordinary: () async {
+            if (shaped || coverUrl == null || coverUrl.isEmpty) return null;
+            final path = await _fetchWidgetCover(itemId, coverUrl);
+            fetched = path != null;
+            return path;
+          },
+        );
+        source = coverPath == null ? 'unavailable' : fetched ? 'network' : 'local';
       }
 
       if (coverPath != null && !fetched && AppPlatform.isIOS && _groupContainerPath != null) {
@@ -1830,9 +1955,16 @@ class HomeWidgetService {
         coverPath = sharedFile.path;
         source = 'download_copied_to_group';
       }
-    } catch (e) {
-      debugPrint('[WidgetDebug] cover update failed: $e');
+    } catch (_) {
+      debugPrint('[WidgetDebug] cover update failed');
     }
+
+    if (!_matchesArtworkAccount(api, generation) ||
+        account != UserAccountService().activeScopeKey ||
+        _lastCoverItemId != cacheKey ||
+        identity?.bindingRevision != revision ||
+        player.currentItemId != itemId ||
+        player.currentEpisodeId != episodeId) return;
 
     final pathInGroup =
         coverPath != null &&
@@ -1844,12 +1976,24 @@ class HomeWidgetService {
     );
 
     try {
-      await HomeWidget.saveWidgetData<String?>('widget_cover_path', coverPath);
+      final saved = protectedScope == null || coverPath == null
+          ? coverPath
+          : jsonEncode({
+              'scope': protectedScope,
+              'item': episodeId == null ? itemId : '$itemId|$episodeId',
+              'path': coverPath,
+            });
+      await HomeWidget.saveWidgetData<String?>('widget_cover_path', saved);
       await _updateAllWidgets();
     } catch (e) {
       debugPrint('[WidgetDebug] cover save failed: $e');
     }
-    if (AppPlatform.isAndroid) WidgetLookService.instance.coverReady(itemId, exists ? coverPath : null);
+    // The card's decorative bitmap is shared across accounts. Keep protected
+    // images in the checked cover slot only.
+    if (AppPlatform.isAndroid && _matchesArtworkAccount(api, generation) &&
+        _lastCoverItemId == cacheKey) {
+      WidgetLookService.instance.coverReady(itemId, exists && protectedScope == null ? coverPath : null);
+    }
   }
 
   /// The server's cover saved for the widget, or null when it could not be
@@ -1874,8 +2018,8 @@ class HomeWidgetService {
       final file = File('${dir.path}/$itemId.jpg');
       await file.writeAsBytes(response.bodyBytes);
       return file.path;
-    } catch (e) {
-      debugPrint('[WidgetDebug] cover fetch failed: $e');
+    } catch (_) {
+      debugPrint('[WidgetDebug] cover fetch failed');
       return null;
     }
   }
@@ -1947,6 +2091,13 @@ class HomeWidgetService {
       };
     }
 
+    final account = UserAccountService().activeScopeKey;
+    final generation = _artworkGeneration;
+    if (!_matchesArtworkAccount(api, generation)) return;
+    final identity = api?.clientCertificate;
+    final revision = identity?.bindingRevision;
+    final protected = identity != null && await identity.isConfigured();
+    if (protected && identity.cacheScope == null) return;
     final pinnedRaw = await HomeWidget.getWidgetData<String>('widget_continue_pinned');
     final pinned = {
       for (final k in (pinnedRaw ?? '').split(','))
@@ -1979,12 +2130,20 @@ class HomeWidgetService {
 
     final withCovers = <WidgetBook>[];
     for (final b in books) {
-      final cover = await _bookCoverPath(b.id, lib, api) ?? '';
+      final cover = await _bookCoverPath(b.id, b.episodeId, lib, api) ?? '';
+      if (!_matchesArtworkAccount(api, generation) ||
+          account != UserAccountService().activeScopeKey ||
+          identity?.bindingRevision != revision) return;
       withCovers.add(b.withCover(AppPlatform.isIOS ? await _coverInGroup(b.id, cover) : cover));
     }
     final sig = widgetBooksSignature(withCovers, liveKey: player.isPlaying ? liveKey : null);
-    if (sig == _booksSig) return;
-    await HomeWidget.saveWidgetData<String>('widget_books', encodeWidgetBooks(withCovers));
+    if (sig == _booksSig || !_matchesArtworkAccount(api, generation) ||
+        identity?.bindingRevision != revision) return;
+    final saved = protected
+        ? jsonEncode([for (final book in withCovers) {...book.toJson(), 'scope': identity.cacheScope}])
+        : encodeWidgetBooks(withCovers);
+    await HomeWidget.saveWidgetData<String>('widget_books', saved);
+    if (!_matchesArtworkAccount(api, generation)) return;
     _booksSig = sig;
     await _saveWidgetText();
     await _updateContinueWidget();
@@ -1993,38 +2152,44 @@ class HomeWidgetService {
 
   /// A cover file for [itemId] for the Continue widget. Fetched only when
   /// there is none yet or the book changed on the server since.
-  Future<String?> _bookCoverPath(String itemId, LibraryProvider lib, ApiService? api) async {
+  Future<String?> _bookCoverPath(String itemId, String? episodeId, LibraryProvider lib, ApiService? api) async {
     try {
       final overrides = MetadataOverrideService();
       if (await overrides.saveCover(itemId)) {
         final picked = overrides.coverFileFor(itemId);
         if (picked != null && File(picked).existsSync()) return picked;
       }
-      final downloads = DownloadService();
-      if (downloads.isDownloaded(itemId)) {
-        final local = await downloads.getLocalCoverPath(itemId);
-        if (local != null && File(local).existsSync()) return local;
-      }
-      if (api == null) return null;
-      final coverUrl = api.getCoverUrl(itemId);
-      final from = '$coverUrl|${_coverVersion(itemId)}';
-      final known = _bookCovers[itemId];
-      if (known != null && known.from == from && File(known.path).existsSync()) return known.path;
-      final file = File('${(await _getCoverDirectory()).path}/$itemId.jpg');
-      if (known == null && file.existsSync()) {
-        final changed = lib.itemUpdatedAt(itemId) ?? 0;
-        if (file.lastModifiedSync().millisecondsSinceEpoch >= changed) {
-          _bookCovers[itemId] = (from: from, path: file.path);
-          return file.path;
-        }
-      }
-      final fetched = await _fetchWidgetCover(itemId, coverUrl);
-      if (fetched != null) _bookCovers[itemId] = (from: from, path: fetched);
-      return fetched ?? (file.existsSync() ? file.path : null);
-    } catch (e) {
-      debugPrint('[WidgetDebug] book cover failed for $itemId: $e');
+      return await resolveWidgetCover(
+        api: api,
+        itemId: itemId,
+        episodeId: episodeId,
+        version: _coverVersion(itemId),
+        downloads: DownloadService(),
+        ordinary: () => _ordinaryBookCover(itemId, lib, api),
+      );
+    } catch (_) {
+      debugPrint('[WidgetDebug] book cover failed');
       return null;
     }
+  }
+
+  Future<String?> _ordinaryBookCover(String itemId, LibraryProvider lib, ApiService? api) async {
+    if (api == null) return null;
+    final coverUrl = api.getCoverUrl(itemId);
+    final from = '$coverUrl|${_coverVersion(itemId)}';
+    final known = _bookCovers[itemId];
+    if (known != null && known.from == from && File(known.path).existsSync()) return known.path;
+    final file = File('${(await _getCoverDirectory()).path}/$itemId.jpg');
+    if (known == null && file.existsSync()) {
+      final changed = lib.itemUpdatedAt(itemId) ?? 0;
+      if (file.lastModifiedSync().millisecondsSinceEpoch >= changed) {
+        _bookCovers[itemId] = (from: from, path: file.path);
+        return file.path;
+      }
+    }
+    final fetched = await _fetchWidgetCover(itemId, coverUrl);
+    if (fetched != null) _bookCovers[itemId] = (from: from, path: fetched);
+    return fetched ?? (file.existsSync() ? file.path : null);
   }
 
   /// The iPhone widget can only read files in the App Group, so a cover kept

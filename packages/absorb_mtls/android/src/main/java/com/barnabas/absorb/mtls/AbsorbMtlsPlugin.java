@@ -121,6 +121,20 @@ public final class AbsorbMtlsPlugin implements FlutterPlugin, ActivityAware {
                 case "remove":
                     changeBinding(owner, call, result);
                     break;
+                case "enqueuePodcast":
+                case "getPodcast":
+                case "cancelPodcast":
+                    submit(CONTROL, result, () -> {
+                        try {
+                            if (!owner.attached) throw new IllegalStateException();
+                            result.success(PodcastWorker.handle(owner.context, call));
+                        } catch (PodcastWorker.Duplicate e) {
+                            error(result, "podcast_duplicate", "The episode is already downloading");
+                        } catch (Exception e) {
+                            error(result, "podcast_failed", "Could not manage the protected download");
+                        }
+                    });
+                    break;
                 case "open":
                     open(owner, call, result);
                     break;
@@ -195,10 +209,12 @@ public final class AbsorbMtlsPlugin implements FlutterPlugin, ActivityAware {
                             return;
                         }
                         cancelMatching(null, slot);
+                        PodcastWorker.cancelSlot(owner.context, slot);
                         MtlsBindings.save(owner.context, slot, binding);
                         break;
                     case "remove":
                         cancelMatching(null, slot);
+                        PodcastWorker.cancelSlot(owner.context, slot);
                         MtlsBindings.remove(owner.context, slot);
                         break;
                     default:

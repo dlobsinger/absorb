@@ -252,7 +252,7 @@ class NowPlayingWidgetTiny : AppWidgetProvider() {
             val isPlaying = widgetData.getBoolean("widget_is_playing", false)
             val title = widgetData.getString("widget_title", null)
             val canControl = (hasBook || !title.isNullOrEmpty()) && WidgetClock.isEngineAlive()
-            val coverPath = widgetData.getString("widget_cover_path", null)
+            val coverPath = WidgetPrefs.coverPath(context, widgetData)
 
             // Current widget size. Portrait reports width via MIN_WIDTH and
             // height via MAX_HEIGHT; use the largest edge to size the cover.

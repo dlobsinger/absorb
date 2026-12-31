@@ -118,7 +118,7 @@ class NowPlayingWidget : AppWidgetProvider() {
             val chapter = widgetData.getString("widget_chapter", null)
             val isPlaying = widgetData.getBoolean("widget_is_playing", false)
             val progress = widgetData.getInt("widget_progress", 0)
-            val coverPath = widgetData.getString("widget_cover_path", null)
+            val coverPath = WidgetPrefs.coverPath(context, widgetData)
             val skipBack = widgetData.getInt("widget_skip_back", 10)
             val skipForward = widgetData.getInt("widget_skip_forward", 30)
             val palette = WidgetPalette.read(context, widgetData)
