@@ -25,7 +25,7 @@ class WhatsNewPrompt {
   /// Call before [WelcomeSheet.showIfNeeded]: a fresh install hasn't seen the
   /// welcome yet, and that's how it's told apart from an update.
   static Future<void> showIfUpdated(BuildContext context) async {
-    if (kIsWeb || _isDevBuild) return;
+    if (kIsWeb || _isDevBuild || const bool.fromEnvironment('OBTAINIUM_BUILD')) return;
     final prefs = await SharedPreferences.getInstance();
     final freshInstall = prefs.getBool(WelcomeSheet.prefKey) != true;
     final info = await PackageInfo.fromPlatform();

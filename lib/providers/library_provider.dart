@@ -267,11 +267,6 @@ class LibraryProvider extends ChangeNotifier
         }
         if (auth.serverUrl != null && auth.token != null) {
           final socket = SocketService();
-          final server = auth.serverUrl!;
-          final certificate = auth.clientCertificateFor(server);
-          final protected = await certificate?.isConfigured() ?? false;
-          if (accountLoadGeneration != _accountLoadGeneration) return;
-          if (protected) socket.disconnect();
           socket.onProgressUpdated = _onRemoteProgressUpdated;
           socket.onAuthenticated = _onSocketAuthenticated;
           socket.onItemUpdated = _onRemoteItemUpdated;
@@ -290,9 +285,8 @@ class LibraryProvider extends ChangeNotifier
             // it's a no-op on an already-filtered list.
             auth.setEreaderDevices(auth.filterDevicesForCurrentUser(devices));
           };
-          if (!protected) {
-            socket.connect(server, auth.token!, customHeaders: auth.customHeaders);
-          }
+          await auth.refreshSessionSocket();
+          if (accountLoadGeneration != _accountLoadGeneration) return;
           _startBookOrbitPoll();
         }
         debugPrint('[Library] Calling loadLibraries()');

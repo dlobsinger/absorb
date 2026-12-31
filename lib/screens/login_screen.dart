@@ -83,6 +83,7 @@ class _LoginScreenState extends State<LoginScreen>
   bool _showAdvanced = false;
   bool _trustAllCerts = false;
   ClientCertificate? _certificateSelection;
+  int _certificateChoiceGeneration = 0;
   ClientCertificate? _prefilledCertificate;
   String? _certificateServer;
   String? _prefilledUsername;
@@ -273,10 +274,12 @@ class _LoginScreenState extends State<LoginScreen>
 
   Future<void> _pickClientCertificate() async {
     final server = normalizeServerUrl(_resolvedServerUrl);
+    final generation = ++_certificateChoiceGeneration;
     setState(() => _choosingCertificate = true);
     try {
       final selected = await ClientCertificate.select(server);
-      if (!mounted || server != normalizeServerUrl(_resolvedServerUrl) ||
+      if (!mounted || generation != _certificateChoiceGeneration ||
+          server != normalizeServerUrl(_resolvedServerUrl) ||
           _backend.isBookOrbit) {
         await _discardCertificate(selected);
         return;
@@ -299,7 +302,9 @@ class _LoginScreenState extends State<LoginScreen>
             AppLocalizations.of(context)!.clientCertificateOpenFailed);
       }
     } finally {
-      if (mounted) setState(() => _choosingCertificate = false);
+      if (mounted && generation == _certificateChoiceGeneration) {
+        setState(() => _choosingCertificate = false);
+      }
     }
   }
 
@@ -1490,10 +1495,22 @@ class _LoginScreenState extends State<LoginScreen>
   }
 
   Future<void> _quickSwitch(SavedAccount account) async {
+    ++_certificateChoiceGeneration;
+    final draft = _certificateSelection;
+    setState(() {
+      _certificateSelection = null;
+      _choosingCertificate = false;
+      _certificateConfigured = false;
+      _oidcConfig = null;
+    });
+    unawaited(_discardCertificate(draft));
+    _apiKeyController.clear();
     if (account.token.isEmpty) {
       _setInitialHeaders(account.customHeaders);
       setState(() => _backend = account.backend);
+      _prefillCertificate(account.serverUrl, account.username);
       _prefillLogin(account.serverUrl, account.username);
+      _revalidateServer();
       _passwordController.clear();
       _usernameFocus.unfocus();
       return;

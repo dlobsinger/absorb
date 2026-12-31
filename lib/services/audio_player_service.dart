@@ -5950,6 +5950,9 @@ class AudioPlayerService extends ChangeNotifier {
         );
       }
 
+      if (usesClientCertificate && ownSessionId != null) {
+        api.closePlaybackSession(ownSessionId).ignore();
+      }
       _clearState();
       return 'Playback failed: ${e.toString().split('\n').first}';
     }

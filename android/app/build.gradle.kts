@@ -65,6 +65,12 @@ android {
             dimension = "distribution"
             proguardFiles("proguard-flutter-keep.pro")
         }
+        create("mtls") {
+            dimension = "distribution"
+            applicationIdSuffix = ".mtls"
+            resValue("string", "app_name", "Absorb mTLS")
+            proguardFiles("proguard-flutter-keep.pro")
+        }
         create("playstore") {
             dimension = "distribution"
             proguardFiles("proguard-flutter-keep.pro")
@@ -83,12 +89,13 @@ android {
         }
     }
 
-    // GMS-touching Kotlin (cast + wear) is shared by github + playstore only.
+    // GMS-touching Kotlin (cast + wear) is shared by non-F-Droid flavors.
     // fdroid gets src/fdroid/kotlin instead, which has no Google Play Services.
     // Uses java.srcDir (kotlin-android compiles it too) for broad Gradle/Kotlin
     // plugin compatibility.
     sourceSets {
         getByName("github").java.srcDir("src/gms/kotlin")
+        getByName("mtls").java.srcDir("src/gms/kotlin")
         getByName("playstore").java.srcDir("src/gms/kotlin")
         getByName("dev").java.srcDir("src/gms/kotlin")
     }
@@ -169,7 +176,7 @@ dependencies {
 
     // Google Play Services — Chromecast + Wearable Data Layer (pushes ABS
     // session credentials to the paired Wear OS app so the watch can sign in
-    // without typing on the watch keyboard). Scoped to github + playstore so
+    // without typing on the watch keyboard). Scoped by flavor so
     // the fdroid flavor links no GMS.
     val gmsImpl = listOf(
         "com.google.android.gms:play-services-cast-framework:21.5.0",
@@ -184,6 +191,7 @@ dependencies {
     )
     gmsImpl.forEach {
         add("githubImplementation", it)
+        add("mtlsImplementation", it)
         add("playstoreImplementation", it)
         add("devImplementation", it)
     }

@@ -644,44 +644,10 @@ class HomeWidgetService {
     );
     final player = AudioPlayerService();
 
-    final prefs = await SharedPreferences.getInstance();
-    final serverUrl = prefs.getString('server_url');
-    final token = prefs.getString('token');
-    if (serverUrl == null || token == null) {
-      debugPrint('[HomeWidget] play_item: no session in prefs');
-      return;
-    }
-    final refreshToken = prefs.getString('refresh_token');
-    final username = prefs.getString('username');
-
-    Map<String, String>? customHeaders;
-    final headersJson = prefs.getString('custom_headers');
-    if (headersJson != null) {
-      try {
-        customHeaders = Map<String, String>.from(
-          jsonDecode(headersJson) as Map,
-        );
-      } catch (_) {}
-    }
-
-    final api = ApiService.forSession(
-      backend: ServerBackend.loadActive(prefs),
-      baseUrl: serverUrl,
-      token: token,
-      refreshToken: refreshToken,
-      isLegacyToken: refreshToken == null,
-      customHeaders: customHeaders ?? const {},
-      loadPersistedTokens: () =>
-          UserAccountService().loadPersistedTokens(serverUrl, username),
-      onTokensRefreshed: (access, refresh) =>
-          UserAccountService().persistRefreshedTokens(
-            access,
-            refresh,
-            serverUrl: serverUrl,
-            username: username,
-          ),
+    final api = await ApiService.fromPersistedSession(
+      await SharedPreferences.getInstance(),
     );
-    await api.ensureMediaReady();
+    if (api == null) return;
 
     try {
       final fullItem = await api.getLibraryItem(itemId);
@@ -815,7 +781,7 @@ class HomeWidgetService {
       return null;
     }
 
-    final api = _apiFromPrefs(prefs);
+    final api = await ApiService.fromPersistedSession(prefs);
     debugPrint(
       '[HomeWidget] play_pause: api=${api != null}',
     );
@@ -880,43 +846,6 @@ class HomeWidgetService {
       libraryId: fullItem['libraryId'] as String?,
       serverProgress: serverProgress,
       removed: episodeId != null && episode == null,
-    );
-  }
-
-  /// A saved session rebuilt from prefs, for paths that run before (or
-  /// without) the providers - the widget cold resume and the launch-time
-  /// load-paused. Null when no server credentials are saved.
-  ApiService? _apiFromPrefs(SharedPreferences prefs) {
-    final serverUrl = prefs.getString('server_url');
-    final token = prefs.getString('token');
-    if (serverUrl == null || token == null) return null;
-    final refreshToken = prefs.getString('refresh_token');
-    final username = prefs.getString('username');
-    Map<String, String>? customHeaders;
-    final headersJson = prefs.getString('custom_headers');
-    if (headersJson != null) {
-      try {
-        customHeaders = Map<String, String>.from(
-          jsonDecode(headersJson) as Map,
-        );
-      } catch (_) {}
-    }
-    return ApiService.forSession(
-      backend: ServerBackend.loadActive(prefs),
-      baseUrl: serverUrl,
-      token: token,
-      refreshToken: refreshToken,
-      isLegacyToken: refreshToken == null,
-      customHeaders: customHeaders ?? const {},
-      loadPersistedTokens: () =>
-          UserAccountService().loadPersistedTokens(serverUrl, username),
-      onTokensRefreshed: (access, refresh) =>
-          UserAccountService().persistRefreshedTokens(
-            access,
-            refresh,
-            serverUrl: serverUrl,
-            username: username,
-          ),
     );
   }
 

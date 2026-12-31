@@ -563,11 +563,16 @@ class SocketService {
     return session is String ? {...patch, 'fromSession': session} : patch;
   }
 
-  void disconnect() {
-    _socket?.dispose();
-    _socket = null;
+  /// Clears the transport and reconnect credentials, preserving event callbacks.
+  void clearConnection() {
+    softDisconnect();
     _token = null;
     _serverUrl = null;
+    _customHeaders = const {};
+  }
+
+  void disconnect() {
+    clearConnection();
     onProgressUpdated = null;
     onAuthenticated = null;
     onItemUpdated = null;
@@ -588,19 +593,6 @@ class SocketService {
     debugPrint('[Battery] Socket DISCONNECTED (soft, battery saving)');
     _socket!.dispose();
     _socket = null;
-  }
-
-  /// Switch to a different server URL (e.g. local/remote swap).
-  /// Does a soft disconnect then reconnect with the new URL.
-  void switchServer(String newUrl) {
-    if (_serverUrl == newUrl) return;
-    debugPrint('[Socket] Switching server: $_serverUrl -> $newUrl');
-    _serverUrl = newUrl;
-    if (_socket != null) {
-      _socket!.dispose();
-      _socket = null;
-      softReconnect();
-    }
   }
 
   /// Reconnect after a soft disconnect, reusing saved credentials.

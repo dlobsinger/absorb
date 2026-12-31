@@ -100,7 +100,7 @@ A few of these are only in the pre-release builds so far.
 ## Install
 
 [![Get it on GitHub](https://img.shields.io/badge/Get_it_on-GitHub-blue?style=for-the-badge&logo=github)](../../releases)
-[![Get it on Obtainium](https://img.shields.io/badge/Get_it_on-Obtainium-teal?style=for-the-badge&logo=data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI+PHBhdGggZD0iTTEyIDJMMiAyMmgyMEwxMiAyeiIgZmlsbD0id2hpdGUiLz48L3N2Zz4=)](https://apps.obtainium.imranr.dev/redirect.html?r=obtainium://add/https://github.com/pounat/absorb)
+[![Get it on Obtainium](https://img.shields.io/badge/Get_it_on-Obtainium-teal?style=for-the-badge&logo=data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI+PHBhdGggZD0iTTEyIDJMMiAyMmgyMEwxMiAyeiIgZmlsbD0id2hpdGUiLz48L3N2Zz4=)](https://apps.obtainium.imranr.dev/redirect.html?r=obtainium://add/https://github.com/dlobsinger/absorb)
 [![Get it on Google Play](https://img.shields.io/badge/Google_Play-Internal_Testing-414141?style=for-the-badge&logo=google-play&logoColor=white)](https://play.google.com/store/apps/details?id=com.barnabas.absorb)
 [![Download on the App Store](https://img.shields.io/badge/App_Store-iOS-007AFF?style=for-the-badge&logo=apple&logoColor=white)](https://apps.apple.com/us/app/absorb-for-audiobookshelf/id6760673498)
 [![Join TestFlight](https://img.shields.io/badge/TestFlight-iOS-007AFF?style=for-the-badge&logo=apple&logoColor=white)](https://testflight.apple.com/join/GgUbDbve)
@@ -117,6 +117,10 @@ A few of these are only in the pre-release builds so far.
 
 ### Client certificates on Android
 
+Add this fork’s [GitHub repository](https://github.com/dlobsinger/absorb) to
+Obtainium and enable prereleases. The fork installs alongside official Absorb
+as **Absorb mTLS** and needs its own first sign-in and Android certificate grant.
+
 For an Audiobookshelf server that requires mutual TLS, install the client identity
 in Android as a VPN and app user certificate, or use one already installed on the
 device. Enter the server's HTTPS address in Absorb and tap **Choose Android
@@ -125,8 +129,10 @@ remove the selection, open **Settings → Advanced → Connection → Android cl
 certificate**.
 
 Absorb stores the selection for that account and HTTPS origin. Android KeyChain
-holds the private key. The selection stays when you sign out and is removed
-when you delete the saved account or change its server address. On a new device,
+holds the private key. A session that expires keeps its selection. Signing out and forgetting the
+account, deleting the saved account, or changing its server address removes the
+selection. For API-key sign-in, choose the certificate again so the server can
+identify the account. On a new device,
 or after replacing the certificate in Android, select it again.
 
 Direct audiobook and podcast streams use the client certificate, including
@@ -139,7 +145,7 @@ needs to allow direct audio and serve byte ranges.
 The Android client certificate flow covers Audiobookshelf password and API-key
 sign-in, API requests, and direct audio. Protected cover art, live WebSocket
 updates, browser sign-in, HLS transcoding, new offline downloads, Cast, Wear,
-and the separate background podcast check require their own client certificate
+multipart uploads, and the separate background podcast check require their own client certificate
 support. Existing local downloads can still play. iOS and other platforms use
 their existing connection paths.
 

@@ -8,7 +8,6 @@ import 'package:flutter/foundation.dart';
 import 'package:home_widget/home_widget.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'api_service.dart';
-import 'client_certificate.dart';
 import 'home_widget_service.dart';
 import 'server_backend.dart';
 import 'audio_player_service.dart';
@@ -18,7 +17,6 @@ import 'metadata_override_service.dart';
 import 'notification_cover.dart';
 import 'progress_sync_service.dart';
 import 'scoped_prefs.dart';
-import 'user_account_service.dart';
 import '../l10n/app_localizations.dart';
 import '../main.dart' show rootNavigatorKey;
 import '../utils/app_platform.dart';
@@ -337,54 +335,8 @@ class AndroidAutoService {
 
   // ── API helpers ──
 
-  Future<ApiService?> getApi() async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.reload();
-    final url = prefs.getString('server_url');
-    final token = prefs.getString('token');
-    final refreshToken = prefs.getString('refresh_token');
-    final username = prefs.getString('username');
-    if (url == null || token == null) return null;
-    final backend = ServerBackend.loadActive(prefs);
-    final snapshot = username == null ? null : UserAccountService().persistedSessionAccount(
-      prefs,
-      serverUrl: url,
-      username: username,
-      token: token,
-      refreshToken: refreshToken,
-    );
-    Map<String, String> customHeaders = const {};
-    final headersJson = prefs.getString('custom_headers');
-    if (headersJson != null && headersJson.isNotEmpty) {
-      try {
-        customHeaders = Map<String, String>.from(jsonDecode(headersJson) as Map);
-      } catch (_) {}
-    }
-    final certificate = ClientCertificate.forAccount(url, username);
-    final protected = !backend.isBookOrbit && (await certificate?.isConfigured() ?? false);
-    if (protected) {
-      if (snapshot == null || snapshot.backend != backend) return null;
-      customHeaders = snapshot.customHeaders;
-    }
-    return ApiService.forSession(
-      backend: backend,
-      baseUrl: url,
-      accountUsername: snapshot?.backend == backend ? username : null,
-      token: token,
-      refreshToken: refreshToken,
-      isLegacyToken: protected ? snapshot!.isLegacyToken : refreshToken == null,
-      customHeaders: customHeaders,
-      loadPersistedTokens: () =>
-          UserAccountService().loadPersistedTokens(url, username),
-      onTokensRefreshed: (access, refresh) =>
-          UserAccountService().persistRefreshedTokens(
-            access,
-            refresh,
-            serverUrl: url,
-            username: username,
-          ),
-    ).withMediaReady();
-  }
+  Future<ApiService?> getApi() async =>
+      ApiService.fromPersistedSession(await SharedPreferences.getInstance());
 
   Future<String?> getDefaultLibraryId() async {
     // Prefer the user's selected library (set in-app) over the server default

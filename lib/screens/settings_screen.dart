@@ -6187,10 +6187,12 @@ class SettingsScreenState extends State<SettingsScreen> {
           await _stopAndSyncPlayback();
           if (!mounted || auth.serverUrl != server || auth.username != username) return;
           await selected.saveFor(server, username);
-          SocketService().disconnect();
         } finally {
           await selected.discard();
         }
+      }
+      if (auth.serverUrl == server && auth.username == username) {
+        await auth.refreshSessionSocket(target: auth.activeServerUrl);
       }
       if (mounted) {
         showOverlayToast(

@@ -15,6 +15,7 @@ import '../screens/server_notifications_screen.dart';
 import '../screens/upcoming_releases_screen.dart';
 import '../widgets/episode_list_sheet.dart';
 import 'api_service.dart';
+import 'client_certificate.dart';
 import 'server_backend.dart';
 import 'server_notifications.dart';
 import 'download_service.dart';
@@ -594,6 +595,13 @@ Future<ApiService?> _buildApiService() async {
   if (remoteUrl == null || token == null) return null;
   final refreshToken = prefs.getString('refresh_token');
   final username = prefs.getString('username');
+  // This background job can enqueue work on a separate downloader transport.
+  // Leave protected accounts to the foreground API and player.
+  if (!ServerBackend.loadActive(prefs).isBookOrbit &&
+      (await ClientCertificate.forAccount(remoteUrl, username)?.isConfigured() ?? false)) {
+    return null;
+  }
+
 
   Map<String, String>? customHeaders;
   final headersJson = prefs.getString('custom_headers');

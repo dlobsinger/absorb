@@ -412,8 +412,7 @@ class ApiService {
         _refreshToken = refreshToken,
         _isLegacyToken = isLegacyToken,
         _refreshRetryDelay = refreshRetryDelay,
-        _httpClient = httpClient ??
-            (clientCertificate == null ? null : ClientCertificateHttp(clientCertificate)) {
+        _httpClient = httpClient {
     _loadCachedServerVersion(baseUrl);
   }
 
@@ -461,6 +460,64 @@ class ApiService {
           ? ClientCertificate.forAccount(mainServerUrl ?? baseUrl, accountUsername)
           : null,
     );
+  }
+
+  /// Rebuilds a coherent saved session for Android Auto and cold playback.
+  /// When a switch is only partly persisted, wait for the next invocation.
+  static Future<ApiService?> fromPersistedSession(SharedPreferences prefs) async {
+    await prefs.reload();
+    final url = prefs.getString('server_url');
+    final token = prefs.getString('token');
+    final refreshToken = prefs.getString('refresh_token');
+    final username = prefs.getString('username');
+    if (url == null || token == null) return null;
+    final backend = ServerBackend.loadActive(prefs);
+    final accounts = UserAccountService();
+    final snapshot = username == null ? null : accounts.persistedSessionAccount(
+      prefs,
+      serverUrl: url,
+      username: username,
+      token: token,
+      refreshToken: refreshToken,
+    );
+    if (snapshot?.backend != backend && accounts.hasPersistedAccounts(prefs)) {
+      return null;
+    }
+    Map<String, String> customHeaders = const {};
+    final headersJson = prefs.getString('custom_headers');
+    if (headersJson != null && headersJson.isNotEmpty) {
+      try {
+        customHeaders = Map<String, String>.from(jsonDecode(headersJson) as Map);
+      } catch (_) {}
+    }
+    final certificate = ClientCertificate.forAccount(url, username);
+    final protected = !backend.isBookOrbit && (await certificate?.isConfigured() ?? false);
+    if (protected && snapshot == null) return null;
+    if (snapshot != null) customHeaders = snapshot.customHeaders;
+    if (prefs.getString('server_url') != url ||
+        prefs.getString('username') != username ||
+        prefs.getString('token') != token ||
+        prefs.getString('refresh_token') != refreshToken) {
+      return null;
+    }
+    return ApiService.forSession(
+      backend: backend,
+      baseUrl: url,
+      accountUsername: snapshot?.backend == backend ? username : null,
+      token: token,
+      refreshToken: refreshToken,
+      isLegacyToken: snapshot?.isLegacyToken ?? (refreshToken == null),
+      customHeaders: customHeaders,
+      loadPersistedTokens: () =>
+          UserAccountService().loadPersistedTokens(url, username),
+      onTokensRefreshed: (access, refresh) =>
+          UserAccountService().persistRefreshedTokens(
+            access,
+            refresh,
+            serverUrl: url,
+            username: username,
+          ),
+    ).withMediaReady();
   }
 
   ServerBackend get backend => ServerBackend.audiobookshelf;
@@ -801,23 +858,32 @@ class ApiService {
 
   String get _cleanBaseUrl => normalizeServerUrl(baseUrl);
 
-  Future<http.Response> _get(Uri url, {Map<String, String>? headers}) {
-    return _httpClient?.get(url, headers: headers) ?? http.get(url, headers: headers);
+  static const _requestTimeout = Duration(seconds: 30);
+
+  Future<http.Response> _request(
+    Future<http.Response> Function(http.Client) operation,
+    Duration timeout,
+  ) {
+    final injected = _httpClient;
+    if (injected != null) return operation(injected).timeout(timeout);
+    return _loginRequest(
+      clientCertificate,
+      (client) => operation(client).timeout(timeout),
+    );
   }
 
-  Future<http.Response> _post(Uri url, {Map<String, String>? headers, Object? body}) {
-    return _httpClient?.post(url, headers: headers, body: body) ??
-        http.post(url, headers: headers, body: body);
-  }
+  Future<http.Response> _get(Uri url, {Map<String, String>? headers, Duration timeout = _requestTimeout}) =>
+      _request((client) => client.get(url, headers: headers), timeout);
 
-  Future<http.Response> _patch(Uri url, {Map<String, String>? headers, Object? body}) {
-    return _httpClient?.patch(url, headers: headers, body: body) ??
-        http.patch(url, headers: headers, body: body);
-  }
+  Future<http.Response> _post(Uri url, {Map<String, String>? headers, Object? body, Duration timeout = _requestTimeout}) =>
+      _request((client) => client.post(url, headers: headers, body: body), timeout);
 
-  Future<http.Response> _delete(Uri url, {Map<String, String>? headers}) {
-    return _httpClient?.delete(url, headers: headers) ?? http.delete(url, headers: headers);
-  }
+  Future<http.Response> _patch(Uri url, {Map<String, String>? headers, Object? body, Duration timeout = _requestTimeout}) =>
+      _request((client) => client.patch(url, headers: headers, body: body), timeout);
+
+  Future<http.Response> _delete(Uri url, {Map<String, String>? headers, Duration timeout = _requestTimeout}) =>
+      _request((client) => client.delete(url, headers: headers), timeout);
+
 
   /// Loggable token identity: length plus the signature tail, enough to tell
   /// token A from token B across a log without exposing the credential.
@@ -887,8 +953,9 @@ class ApiService {
     if (!lock.isCompleted) lock.complete();
   }
 
-  Future<http.Response> _sendRefresh(String refreshToken) => _post(
+  Future<http.Response> _sendRefresh(String refreshToken, Duration timeout) => _post(
         Uri.parse('$_cleanBaseUrl/auth/refresh'),
+        timeout: timeout,
         headers: {
           ...customHeaders,
           'x-refresh-token': refreshToken,
@@ -900,8 +967,7 @@ class ApiService {
     final refreshToken = _refreshToken;
     if (_isLegacyToken || refreshToken == null) return false;
     try {
-      final response = await _sendRefresh(refreshToken)
-          .timeout(const Duration(seconds: 15));
+      final response = await _sendRefresh(refreshToken, const Duration(seconds: 15));
       if (response.statusCode != 200) {
         debugPrint(
           '[API] Proactive token refresh failed: ${response.statusCode} '
@@ -1011,7 +1077,7 @@ class ApiService {
           final timeout = !appReady
               ? const Duration(seconds: 15)
               : Duration(seconds: attempt == 0 ? 25 : 30);
-          final response = await _sendRefresh(refreshTokenSent).timeout(timeout);
+          final response = await _sendRefresh(refreshTokenSent, timeout);
 
           if (response.statusCode == 200) {
             final data = jsonDecode(response.body) as Map<String, dynamic>;
@@ -1161,7 +1227,7 @@ class ApiService {
     if (sendRefreshTokenHeader && _refreshToken != null) {
       h = {...h, 'x-refresh-token': _refreshToken!};
     }
-    var response = await _get(url, headers: h).timeout(timeout);
+    var response = await _get(url, headers: h, timeout: timeout);
     if (response.statusCode == 401) {
       debugPrint('[API] 401 on GET ${url.path} - isLegacy=$_isLegacyToken, hasRefresh=${_refreshToken != null}, tokenLen=${_accessToken.length}');
     }
@@ -1174,7 +1240,7 @@ class ApiService {
             _refreshToken != null) {
           refreshedHeaders['x-refresh-token'] = _refreshToken!;
         }
-        response = await _get(url, headers: refreshedHeaders).timeout(timeout);
+        response = await _get(url, headers: refreshedHeaders, timeout: timeout);
       }
       if (outcome == _RefreshOutcome.rejected) onAuthExpired?.call();
     } else if (response.statusCode == 401) {
@@ -1187,13 +1253,13 @@ class ApiService {
   Future<http.Response> _authPost(Uri url, {Map<String, String>? headers, Object? body, Duration timeout = const Duration(seconds: 15)}) async {
     await _ensureFreshAccessToken();
     final h = headers ?? _headers;
-    var response = await _post(url, headers: h, body: body).timeout(timeout);
+    var response = await _post(url, headers: h, body: body, timeout: timeout);
     if (response.statusCode == 401 && !_isLegacyToken) {
       final outcome = await _refreshAccessToken();
       if (outcome == _RefreshOutcome.refreshed) {
         final refreshedHeaders = Map<String, String>.from(h)
           ..['Authorization'] = 'Bearer $_accessToken';
-        response = await _post(url, headers: refreshedHeaders, body: body).timeout(timeout);
+        response = await _post(url, headers: refreshedHeaders, body: body, timeout: timeout);
       }
       if (outcome == _RefreshOutcome.rejected) onAuthExpired?.call();
     } else if (response.statusCode == 401) {
@@ -1206,13 +1272,13 @@ class ApiService {
   Future<http.Response> _authPatch(Uri url, {Map<String, String>? headers, Object? body, Duration timeout = const Duration(seconds: 15)}) async {
     await _ensureFreshAccessToken();
     final h = headers ?? _headers;
-    var response = await _patch(url, headers: h, body: body).timeout(timeout);
+    var response = await _patch(url, headers: h, body: body, timeout: timeout);
     if (response.statusCode == 401 && !_isLegacyToken) {
       final outcome = await _refreshAccessToken();
       if (outcome == _RefreshOutcome.refreshed) {
         final refreshedHeaders = Map<String, String>.from(h)
           ..['Authorization'] = 'Bearer $_accessToken';
-        response = await _patch(url, headers: refreshedHeaders, body: body).timeout(timeout);
+        response = await _patch(url, headers: refreshedHeaders, body: body, timeout: timeout);
       }
       if (outcome == _RefreshOutcome.rejected) onAuthExpired?.call();
     } else if (response.statusCode == 401) {
@@ -1225,13 +1291,13 @@ class ApiService {
   Future<http.Response> _authDelete(Uri url, {Map<String, String>? headers, Duration timeout = const Duration(seconds: 15)}) async {
     await _ensureFreshAccessToken();
     final h = headers ?? _headers;
-    var response = await _delete(url, headers: h).timeout(timeout);
+    var response = await _delete(url, headers: h, timeout: timeout);
     if (response.statusCode == 401 && !_isLegacyToken) {
       final outcome = await _refreshAccessToken();
       if (outcome == _RefreshOutcome.refreshed) {
         final refreshedHeaders = Map<String, String>.from(h)
           ..['Authorization'] = 'Bearer $_accessToken';
-        response = await _delete(url, headers: refreshedHeaders).timeout(timeout);
+        response = await _delete(url, headers: refreshedHeaders, timeout: timeout);
       }
       if (outcome == _RefreshOutcome.rejected) onAuthExpired?.call();
     } else if (response.statusCode == 401) {

@@ -46,8 +46,7 @@ class ClientCertificate {
     if (!supported || username == null || username.isEmpty) return null;
     final origin = originFor(serverUrl);
     if (origin == null) return null;
-    final uri = Uri.parse(normalizeServerUrl(serverUrl));
-    final key = jsonEncode([origin, uri.path, username]);
+    final key = jsonEncode([normalizeServerUrl(serverUrl), username]);
     return ClientCertificate._(origin, {'account': key});
   }
 
@@ -83,6 +82,7 @@ class ClientCertificate {
     }
     final selection = _key['selection'];
     if (selection == null) {
+      if (!await isConfigured()) return;
       if (_key['account'] != account._key['account']) {
         throw StateError(
           'Sign in using the account associated with the client certificate.',
@@ -228,14 +228,16 @@ class ClientCertificateHttp extends http.BaseClient {
 
   @override
   Future<http.StreamedResponse> send(http.BaseRequest request) async {
-    final useCertificate =
-        certificate.matches(request.url) && await certificate.isConfigured();
+    final useCertificate = await certificate.isConfigured();
     if (_closed)
       throw http.ClientException('HTTP client is closed', request.url);
     if (!useCertificate) {
       return (_plain ??= http.Client()).send(request);
     }
 
+    if (!certificate.matches(request.url)) {
+      throw http.ClientException('Request is outside the client certificate origin');
+    }
     final body = await request.finalize().toBytes();
     if (_closed)
       throw http.ClientException('HTTP client is closed', request.url);

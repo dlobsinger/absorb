@@ -166,6 +166,17 @@ class UserAccountService {
     await _persistActiveKey();
   }
 
+  /// Older installations may have session fields without a saved-account list.
+  bool hasPersistedAccounts(SharedPreferences prefs) {
+    final stored = prefs.getString(_accountsKey);
+    if (stored == null) return false;
+    try {
+      return (jsonDecode(stored) as List).isNotEmpty;
+    } catch (_) {
+      return true;
+    }
+  }
+
   /// Finds one complete persisted account matching the session values. A caller
   /// must wait for activation to finish if the per-field session keys and the
   /// saved account disagree.
@@ -357,10 +368,18 @@ class UserAccountService {
     }
     final accessToken = prefs.getString('token');
     if (accessToken == null || accessToken.isEmpty) return null;
-    return AuthTokens(
-      accessToken: accessToken,
-      refreshToken: prefs.getString('refresh_token'),
-    );
+    final refreshToken = prefs.getString('refresh_token');
+    if (hasPersistedAccounts(prefs) &&
+        (username == null || persistedSessionAccount(
+          prefs,
+          serverUrl: activeServer,
+          username: username,
+          token: accessToken,
+          refreshToken: refreshToken,
+        ) == null)) {
+      return null;
+    }
+    return AuthTokens(accessToken: accessToken, refreshToken: refreshToken);
   }
 
   /// Keep the server/account available for a prefilled re-login while making
@@ -437,7 +456,9 @@ class UserAccountService {
     await _migrateScopedData(oldScope, newScope);
     if (oldScope != newScope) await onScopeMoved?.call(oldScope, newScope);
 
-    final currentIndex = _accounts.indexOf(old);
+    final currentIndex = _accounts.indexWhere(
+      (a) => a.serverUrl == oldServerUrl && a.username == username,
+    );
     if (currentIndex < 0) return false;
     // Preserve a token rotation that completed while scoped data was moving.
     _accounts[currentIndex] = withConnection(_accounts[currentIndex]);

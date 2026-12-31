@@ -2249,14 +2249,15 @@ class DownloadService extends ChangeNotifier {
     String? libraryId,
   }) async {
     if (!_activeDownloadIds.add(itemId)) return;
-    if (await api.usesClientCertificate.onError((_, _) => true)) {
+    _cancelledIds.remove(itemId);
+    final protected = await api.usesClientCertificate.onError((_, _) => true);
+    if (protected || _cancelledIds.contains(itemId)) {
       _activeDownloadIds.remove(itemId);
       _downloads.remove(itemId);
       notifyListeners();
       unawaited(_processQueue());
       return;
     }
-    _cancelledIds.remove(itemId);
     debugPrint('[Download] Starting "$title" ($itemId)');
 
     _downloads[itemId] = DownloadInfo(

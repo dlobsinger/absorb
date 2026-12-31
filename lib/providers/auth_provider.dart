@@ -337,6 +337,26 @@ class AuthProvider extends ChangeNotifier {
     return ClientCertificate.forAccount(server, _username);
   }
 
+  int _socketConnectionGeneration = 0;
+
+  Future<void> refreshSessionSocket({String? target}) async {
+    final generation = ++_socketConnectionGeneration;
+    final accountGeneration = _accountGen;
+    final server = _serverUrl;
+    final socket = SocketService();
+    if (server == null || _accessToken == null) return;
+    socket.clearConnection();
+    final certificate = clientCertificateFor(server);
+    if (await certificate?.isConfigured().onError((_, _) => true) ?? false) {
+      return;
+    }
+    if (generation != _socketConnectionGeneration || accountGeneration != _accountGen) return;
+    final token = _accessToken;
+    if (token == null) return;
+    socket.onTokenExpired = () async => await apiService?.refreshAccessTokenNow() ?? false;
+    socket.connect(target ?? server, token, customHeaders: _customHeaders);
+  }
+
   ApiService _createSessionApi({
     required String baseUrl,
     required String token,
@@ -630,6 +650,23 @@ class AuthProvider extends ChangeNotifier {
             );
           }
         }
+        final accounts = UserAccountService();
+        final snapshot = savedUsername == null ? null : accounts.persistedSessionAccount(
+          prefs,
+          serverUrl: restoredUrl,
+          username: savedUsername,
+          token: savedToken,
+          refreshToken: savedRefreshToken,
+        );
+        final certificate = ClientCertificate.forAccount(restoredUrl, savedUsername);
+        final protected = !_backend.isBookOrbit &&
+            (await certificate?.isConfigured().onError((_, _) => true) ?? false);
+        if (snapshot?.backend != _backend &&
+            (protected || accounts.hasPersistedAccounts(prefs))) {
+          _serverUrl = restoredUrl;
+          _username = savedUsername;
+          throw StateError('Saved account activation was incomplete');
+        }
         _serverUrl = restoredUrl;
         _accessToken = savedToken;
         _refreshToken = savedRefreshToken;
@@ -660,7 +697,7 @@ class AuthProvider extends ChangeNotifier {
             break;
           }
         }
-        _customHeaders = restoredAccount?.customHeaders ?? legacyCustomHeaders;
+        _customHeaders = snapshot?.customHeaders ?? restoredAccount?.customHeaders ?? legacyCustomHeaders;
 
         // Load local server config
         await _loadLocalServerSettings();
@@ -961,8 +998,11 @@ class AuthProvider extends ChangeNotifier {
       // Refresh token first: a crash between the two writes then leaves the old
       // access token beside the NEW refresh token, which recovers itself. The
       // other order is the one that strands a spent refresh token.
-      if (_refreshToken != null)
+      if (_refreshToken != null) {
         await prefs.setString('refresh_token', _refreshToken!);
+      } else {
+        await prefs.remove('refresh_token');
+      }
       if (_accessToken != null) await prefs.setString('token', _accessToken!);
       if (_username != null) await prefs.setString('username', _username!);
       if (_userId != null) await prefs.setString('user_id', _userId!);
@@ -1412,7 +1452,7 @@ class AuthProvider extends ChangeNotifier {
     _useLocalServer = true;
     _serverReachable = true;
     debugPrint('[Auth] Local server answered late - switching to local');
-    SocketService().switchServer(activeServerUrl!);
+    unawaited(refreshSessionSocket(target: activeServerUrl!));
     _movePlayerToActiveAddress();
     notifyListeners();
   }
@@ -1448,7 +1488,7 @@ class AuthProvider extends ChangeNotifier {
     }
     if (_useLocalServer != wasLocal) {
       debugPrint('[Auth] Local server switch: useLocal=$_useLocalServer');
-      SocketService().switchServer(activeServerUrl!);
+      unawaited(refreshSessionSocket(target: activeServerUrl!));
       _movePlayerToActiveAddress();
       final ctx = rootNavigatorKey.currentContext;
       final l = ctx != null ? AppLocalizations.of(ctx) : null;
@@ -1467,7 +1507,7 @@ class AuthProvider extends ChangeNotifier {
     _useLocalServer = false;
     debugPrint('[Auth] Cleared local server override, back to remote');
     if (_serverUrl != null) {
-      SocketService().switchServer(_serverUrl!);
+      unawaited(refreshSessionSocket(target: _serverUrl!));
     }
     _movePlayerToActiveAddress();
     final ctx = rootNavigatorKey.currentContext;
@@ -1862,15 +1902,7 @@ class AuthProvider extends ChangeNotifier {
           await prefs.remove('custom_headers');
         }
       } catch (_) {}
-      final token = _accessToken;
-      if (token != null) {
-        SocketService().onTokenExpired = () async => await apiService?.refreshAccessTokenNow() ?? false;
-        SocketService().connect(
-          activeServerUrl!,
-          token,
-          customHeaders: _customHeaders,
-        );
-      }
+      await refreshSessionSocket(target: activeServerUrl);
       _pushSessionToWear();
       notifyListeners();
     }

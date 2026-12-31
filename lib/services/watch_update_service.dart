@@ -47,7 +47,8 @@ class WatchMismatch {
 /// watch which build it is and where that build's watch APK is, and the watch
 /// downloads and installs it. GitHub builds only; the stores update their own.
 class WatchUpdateService {
-  static const available = bool.fromEnvironment('GITHUB_BUILD');
+  static const available = bool.fromEnvironment('GITHUB_BUILD') &&
+      !bool.fromEnvironment('OBTAINIUM_BUILD');
 
   static const _wear = MethodChannel('com.barnabas.absorb/wear_player');
   static const _update = MethodChannel('com.absorb.update');

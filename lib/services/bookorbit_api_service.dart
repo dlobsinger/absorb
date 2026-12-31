@@ -316,11 +316,12 @@ class BookOrbitApiService extends ApiService implements BookOrbitTokenSource {
       : jsonEncode({'refreshToken': refreshToken});
 
   @override
-  Future<http.Response> _sendRefresh(String refreshToken) async {
+  Future<http.Response> _sendRefresh(String refreshToken, Duration timeout) async {
     final r = await _post(
       Uri.parse('$_v1/auth/refresh'),
       headers: _refreshHeaders(refreshToken),
       body: _refreshBody(refreshToken),
+      timeout: timeout,
     );
     if (r.statusCode != 200 || !refreshToken.startsWith(_webRefreshPrefix)) return r;
     final data = jsonDecode(r.body) as Map<String, dynamic>;
