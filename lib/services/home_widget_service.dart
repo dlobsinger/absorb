@@ -105,6 +105,8 @@ class HomeWidgetService {
   Timer? _pendingUpdate;
   bool _backgrounded = false;
   String? _lastCoverItemId;
+  String? _lastWidgetCoverPath;
+  DateTime? _widgetCoverRetryAfter;
   DateTime? _lastUpdate;
   DateTime? _lastStatsFetch;
   bool _initialized = false;
@@ -1899,11 +1901,22 @@ class HomeWidgetService {
     final identity = api?.clientCertificate;
     final revision = identity?.bindingRevision;
     final version = _coverVersion(itemId);
+    final downloadService = DownloadService();
+    final downloadKey = episodeId == null ? itemId : '$itemId-$episodeId';
+    final download = downloadService.getInfo(downloadKey);
+    final showDownload = downloadService.getInfo(itemId);
     final cacheKey = jsonEncode([
       account, identity?.cacheScope, revision, itemId, episodeId, coverUrl, version,
+      download.localCoverPath, showDownload.localCoverPath,
     ]);
-    if (_lastCoverItemId == cacheKey) return;
+    if (_lastCoverItemId == cacheKey) {
+      final saved = _lastWidgetCoverPath;
+      if (saved != null && File(saved).existsSync()) return;
+      if (_widgetCoverRetryAfter?.isAfter(DateTime.now()) ?? false) return;
+    }
     _lastCoverItemId = cacheKey;
+    _lastWidgetCoverPath = null;
+    _widgetCoverRetryAfter = DateTime.now().add(const Duration(seconds: 10));
 
     String? coverPath;
     String? protectedScope;
@@ -1919,7 +1932,6 @@ class HomeWidgetService {
       // A cover picked on this device wins. Then the server's on BookOrbit,
       // so the widget shows the shape the app does, then a downloaded one.
       final overrides = MetadataOverrideService();
-      final downloadService = DownloadService();
       if (await overrides.saveCover(itemId)) {
         coverPath = overrides.coverFileFor(itemId);
         if (coverPath != null) sharedName = coverPath.split('/').last;
@@ -1984,6 +1996,7 @@ class HomeWidgetService {
               'path': coverPath,
             });
       await HomeWidget.saveWidgetData<String?>('widget_cover_path', saved);
+      if (_lastCoverItemId == cacheKey) _lastWidgetCoverPath = coverPath;
       await _updateAllWidgets();
     } catch (e) {
       debugPrint('[WidgetDebug] cover save failed: $e');
