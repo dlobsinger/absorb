@@ -55,10 +55,15 @@ class CachedNetworkImage extends StatelessWidget {
     BaseCacheManager? cacheManager,
     double scale = 1,
   }) async {
-    final effectiveCacheManager =
-        cacheManager ?? CachedNetworkImageProvider.defaultCacheManager;
-    await effectiveCacheManager.removeFile(cacheKey ?? url);
-    return CachedNetworkImageProvider(url, scale: scale).evict();
+    final key = await CachedNetworkImageProvider(
+      url,
+      scale: scale,
+      cacheKey: cacheKey,
+      cacheManager: cacheManager,
+    ).obtainKey(ImageConfiguration.empty);
+    await (key.cacheManager ?? CachedNetworkImageProvider.defaultCacheManager)
+        .removeFile(key.cacheKey ?? url);
+    return PaintingBinding.instance.imageCache.evict(key);
   }
 
   final CachedNetworkImageProvider _image;

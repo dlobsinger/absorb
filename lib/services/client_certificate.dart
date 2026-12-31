@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
@@ -63,6 +64,12 @@ class ClientCertificate {
 
   final String origin;
   final Map<String, String> _key;
+  /// Opaque account partition for protected cached resources.
+  String? get cacheScope {
+    final account = _key['account'];
+    return account == null ? null : sha256.convert(utf8.encode(account)).toString();
+  }
+
   Map<String, String> get _arguments => {'origin': origin, ..._key};
 
   bool matches(Uri url) =>

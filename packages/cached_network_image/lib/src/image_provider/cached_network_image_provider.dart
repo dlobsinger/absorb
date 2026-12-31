@@ -1,4 +1,4 @@
-import 'dart:async' show Future, StreamController;
+import 'dart:async' show Future, FutureOr, StreamController;
 import 'dart:ui' as ui show Codec;
 
 import 'package:cached_network_image/src/image_provider/multi_image_stream_completer.dart';
@@ -11,6 +11,14 @@ import 'package:cached_network_image_platform_interface/cached_network_image_pla
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
+
+/// A replacement cache route selected when an image is resolved.
+typedef ImageCacheRoute = ({
+  BaseCacheManager manager,
+  String url,
+  String key,
+  Map<String, String> headers,
+});
 
 /// IO implementation of the CachedNetworkImageProvider; the ImageProvider to
 /// load network images using a cache.
@@ -36,6 +44,10 @@ class CachedNetworkImageProvider
 
   /// The default cache manager used for image caching.
   static BaseCacheManager defaultCacheManager = DefaultCacheManager();
+
+  /// Optionally selects a scoped route for images that have no explicit cache.
+  static FutureOr<ImageCacheRoute?> Function(String url, String? cacheKey)?
+      resolveDefaultRoute;
 
   /// Web url of the image to load
   final String url;
@@ -67,7 +79,25 @@ class CachedNetworkImageProvider
   Future<CachedNetworkImageProvider> obtainKey(
     ImageConfiguration configuration,
   ) {
-    return SynchronousFuture<CachedNetworkImageProvider>(this);
+    final route =
+        cacheManager == null ? resolveDefaultRoute?.call(url, cacheKey) : null;
+    if (route is Future<ImageCacheRoute?>) return route.then(_withRoute);
+    return SynchronousFuture<CachedNetworkImageProvider>(_withRoute(route));
+  }
+
+  CachedNetworkImageProvider _withRoute(ImageCacheRoute? route) {
+    if (route == null) return this;
+    return CachedNetworkImageProvider(
+      route.url,
+      maxHeight: maxHeight,
+      maxWidth: maxWidth,
+      scale: scale,
+      errorListener: errorListener,
+      headers: route.headers,
+      cacheManager: route.manager,
+      cacheKey: route.key,
+      imageRenderMethodForWeb: imageRenderMethodForWeb,
+    );
   }
 
   @Deprecated('loadBuffer is deprecated, use loadImage instead')
@@ -107,17 +137,16 @@ class CachedNetworkImageProvider
     StreamController<ImageChunkEvent> chunkEvents,
     DecoderBufferCallback decode,
   ) {
-    assert(key == this);
     return ImageLoader().loadBufferAsync(
-      url,
-      cacheKey,
+      key.url,
+      key.cacheKey,
       chunkEvents,
       decode,
-      cacheManager ?? defaultCacheManager,
-      maxHeight,
-      maxWidth,
-      headers,
-      imageRenderMethodForWeb,
+      key.cacheManager ?? defaultCacheManager,
+      key.maxHeight,
+      key.maxWidth,
+      key.headers,
+      key.imageRenderMethodForWeb,
       () => PaintingBinding.instance.imageCache.evict(key),
     );
   }
@@ -157,17 +186,16 @@ class CachedNetworkImageProvider
     StreamController<ImageChunkEvent> chunkEvents,
     ImageDecoderCallback decode,
   ) {
-    assert(key == this);
     return ImageLoader().loadImageAsync(
-      url,
-      cacheKey,
+      key.url,
+      key.cacheKey,
       chunkEvents,
       decode,
-      cacheManager ?? defaultCacheManager,
-      maxHeight,
-      maxWidth,
-      headers,
-      imageRenderMethodForWeb,
+      key.cacheManager ?? defaultCacheManager,
+      key.maxHeight,
+      key.maxWidth,
+      key.headers,
+      key.imageRenderMethodForWeb,
       () => PaintingBinding.instance.imageCache.evict(key),
     );
   }

@@ -68,7 +68,7 @@ android {
         create("mtls") {
             dimension = "distribution"
             applicationIdSuffix = ".mtls"
-            resValue("string", "app_name", "Absorb mTLS")
+            resValue("string", "app_name", "Absorb")
             proguardFiles("proguard-flutter-keep.pro")
         }
         create("playstore") {

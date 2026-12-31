@@ -119,7 +119,7 @@ A few of these are only in the pre-release builds so far.
 
 Add this fork’s [GitHub repository](https://github.com/dlobsinger/absorb) to
 Obtainium and enable prereleases. The fork installs alongside official Absorb
-as **Absorb mTLS** and needs its own first sign-in and Android certificate grant.
+as **Absorb** and needs its own first sign-in and Android certificate grant.
 
 For an Audiobookshelf server that requires mutual TLS, install the client identity
 in Android as a VPN and app user certificate, or use one already installed on the
@@ -143,9 +143,12 @@ Use the final HTTPS address for gateways that redirect. For playback, the server
 needs to allow direct audio and serve byte ranges.
 
 The Android client certificate flow covers Audiobookshelf password and API-key
-sign-in, API requests, and direct audio. Protected cover art, live WebSocket
-updates, browser sign-in, HLS transcoding, new offline downloads, Cast, Wear,
-multipart uploads, and the separate background podcast check require their own client certificate
+sign-in, API requests, direct audio, and Audiobookshelf cover art in the
+library, detail views, and player.
+Protected artwork in playback notifications, Android Auto browsing, and home
+widgets uses separate paths, as do some admin artwork previews. Live WebSocket updates, browser sign-in, HLS
+transcoding, new offline downloads, Cast, Wear, multipart uploads, and the
+separate background podcast check also require their own client certificate
 support. Existing local downloads can still play. iOS and other platforms use
 their existing connection paths.
 
